@@ -23,7 +23,11 @@ from pyrogram.enums import ChatMemberStatus, ChatType, MessageEntityType, ParseM
 from pyrogram.errors import BadRequest, RPCError
 from pyrogram.handlers import MessageHandler
 from pyrogram.types import (ChatPermissions, ChatPrivileges, InlineKeyboardButton,
-                            InlineKeyboardMarkup, ReplyParameters)
+                            InlineKeyboardMarkup)
+try:  # only exists in newer pyrofork builds; older ones use reply_to_message_id instead
+    from pyrogram.types import ReplyParameters
+except ImportError:
+    ReplyParameters = None
 from pytgcalls import PyTgCalls
 
 # ───────────────────────── clients ─────────────────────────
@@ -227,8 +231,11 @@ _SEND = _params(Client.send_message)
 if "disable_web_page_preview" in _SEND:
     NOPREVIEW = {"disable_web_page_preview": True}
 elif "link_preview_options" in _SEND:
-    from pyrogram.types import LinkPreviewOptions
-    NOPREVIEW = {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
+    try:
+        from pyrogram.types import LinkPreviewOptions
+        NOPREVIEW = {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
+    except ImportError:
+        NOPREVIEW = {}
 else:
     NOPREVIEW = {}
 
@@ -238,7 +245,7 @@ def reply_kw(msg_id=None, thread_id=None):
     if thread_id:
         kw["message_thread_id"] = thread_id
     if msg_id:
-        if "reply_to_message_id" in _SEND:
+        if "reply_to_message_id" in _SEND or ReplyParameters is None:
             kw["reply_to_message_id"] = msg_id
         else:
             kw["reply_parameters"] = ReplyParameters(message_id=msg_id)
