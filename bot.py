@@ -9,7 +9,7 @@ import time
 import aiohttp
 import yt_dlp
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
-from pyrogram.errors import FloodWait, UserAlreadyParticipant
+from pyrogram.errors import AuthKeyDuplicated, FloodWait, UserAlreadyParticipant
 from pytgcalls import idle
 from pytgcalls.types import MediaStream, StreamEnded, Update
 
@@ -743,11 +743,29 @@ async def on_update(_, update: Update):
 register_all(bot)
 
 
+async def start_client(client, name):
+    """Start a client; wait out FloodWait instead of crashing (crash loops make the flood worse)."""
+    while True:
+        try:
+            await client.start()
+            return
+        except FloodWait as e:
+            wait = int(e.value) + 5
+            print(f"[start] {name}: Telegram says wait {wait}s, sleeping (not crashing)...", flush=True)
+            await asyncio.sleep(wait)
+        except AuthKeyDuplicated:
+            print(f"[start] {name}: AUTH_KEY_DUPLICATED - this SESSION_STRING was used in two places at once "
+                  "and is now dead. Stop every other copy of the bot, generate a NEW SESSION_STRING, "
+                  "update the Railway variable and redeploy. Sleeping so Railway does not crash-loop.", flush=True)
+            while True:
+                await asyncio.sleep(3600)
+
+
 async def main():
-    await bot.start()
-    await assistant.start()
+    await start_client(bot, "bot")
+    await start_client(assistant, "assistant")
     await call.start()
-    print(f"✅ Started as @{bot.me.username}")
+    print(f"✅ Started as @{bot.me.username}", flush=True)
     await idle()
 
 
