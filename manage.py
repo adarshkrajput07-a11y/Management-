@@ -23,7 +23,7 @@ HELP = {
               "/pause, /resume, /skip\n/stop – stop and leave the voice chat\n/queue – up next\n"
               "/autoplay [on/off] – keep the music going\n/tagall [text] – mention everyone, /cancel to stop"),
     "Admin": ("👑", "primary",
-              "/promote, /demote &lt;reply/@user/id&gt;\n/adminlist\n/admincache – refresh admin cache\n/adminerror &lt;on/off&gt;"),
+              "/promote &lt;reply/@user/id&gt; [title] – e.g. /promote @user Captain\n/demote &lt;reply/@user/id&gt;\n/adminlist\n/admincache – refresh admin cache\n/adminerror &lt;on/off&gt;"),
     "Bans": ("🔨", "danger",
              "/kickme\n/ban /dban /sban /tban &lt;user&gt; [time] [reason]\n/unban\n"
              "/mute /dmute /smute /tmute\n/unmute\n/kick /dkick /skick\nTimes: 30s, 4m, 3h, 6d, 5w"),
@@ -401,9 +401,11 @@ def register_moderation(app):
 # ════════════════════ admin ════════════════════
 @admin_only("can_promote_members")
 async def promote(c, m):
-    uid, name, _ = await extract_user(c, m)
+    uid, name, rest = await extract_user(c, m)
     if not uid:
-        return await m.reply_text(bad("Reply to a user or give an ID/@username."))
+        return await m.reply_text(bad("Reply to a user or give an ID/@username.\n"
+                                      "Add a title after it: /promote @user Captain"))
+    title = " ".join(rest).strip()[:16]
     try:
         await c.promote_chat_member(m.chat.id, uid, priv(
             can_manage_chat=True, can_delete_messages=True, can_restrict_members=True,
@@ -411,7 +413,16 @@ async def promote(c, m):
     except RPCError as e:
         return await m.reply_text(bad("Failed: {e}", e=esc(emsg(e))))
     clear_admin_cache(m.chat.id)
-    await m.reply_text(M("Promoted", "User: {u}", "👑", u=mention(uid, name)))
+    body, kw = "User: {u}", {"u": mention(uid, name)}
+    if title:
+        try:
+            await c.set_administrator_title(m.chat.id, uid, title)
+            body += "\nTitle: {t}"
+            kw["t"] = esc(title)
+        except RPCError as e:
+            body += "\nTitle failed: {e}"
+            kw["e"] = esc(emsg(e))
+    await m.reply_text(M("Promoted", body, "👑", **kw))
 
 
 @admin_only("can_promote_members")
