@@ -168,7 +168,8 @@ def who(m):
 
 # ───────────────────────── YouTube / audio ─────────────────────────
 def get_track(query: str, requester: str):
-    opts = {"format": "bestaudio/best", "quiet": True, "noplaylist": True}
+    opts = {"format": "bestaudio/best", "quiet": True, "noplaylist": True,
+            "socket_timeout": 15, "retries": 2, "extractor_retries": 1}
     if COOKIES_FILE:
         opts["cookiefile"] = COOKIES_FILE
     targets = [query] if query.startswith("http") else [f"ytsearch:{query}", f"scsearch:{query}"]
@@ -205,7 +206,7 @@ def get_track(query: str, requester: str):
 
 def get_related(last, played):
     """Pick a related song using YouTube's Mix, falling back to a channel search."""
-    opts = {"quiet": True, "extract_flat": True, "playlistend": 20}
+    opts = {"quiet": True, "extract_flat": True, "playlistend": 20, "socket_timeout": 15, "retries": 2}
     if COOKIES_FILE:
         opts["cookiefile"] = COOKIES_FILE
     vid = last["id"]
@@ -225,14 +226,16 @@ def get_related(last, played):
 
 def search_results(query: str, n: int = 5):
     """Top search results (title, singer/channel, duration) without resolving audio."""
-    opts = {"quiet": True, "extract_flat": True, "skip_download": True}
+    opts = {"quiet": True, "extract_flat": True, "skip_download": True,
+            "socket_timeout": 15, "retries": 2, "extractor_retries": 1}
     if COOKIES_FILE:
         opts["cookiefile"] = COOKIES_FILE
     for prefix in ("ytsearch", "scsearch"):
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(f"{prefix}{n}:{query}", download=False)
-        except Exception:
+        except Exception as e:
+            print(f"[search] {prefix} failed: {e!r}")
             continue
         out = []
         for e in info.get("entries") or []:
@@ -487,29 +490,44 @@ async def play(_, m):
     by = who(m)
     force = m.command[0].lower() in ("fplay", "fp") or query.startswith("http")
     msg = await m.reply(M("Searching...", "", "🔎"))
-    ok_, err = await ensure_assistant(m.chat.id, m.chat.username)
-    if not ok_:
-        return await msg.edit(M(
-            "Assistant Can't Join This Group",
-            "Make me admin with Invite users permission, or add the assistant account manually.\n\n{e}",
-            "❌", expand=True, e=f"<code>{html.escape(err)}</code>"))
-    if force:   # /fplay or a direct link: play the top result straight away
-        return await add_song(m.chat.id, query, by, msg)
+    try:
+        try:
+            ok_, err = await asyncio.wait_for(ensure_assistant(m.chat.id, m.chat.username), 40)
+        except asyncio.TimeoutError:
+            ok_, err = False, "Timed out while adding the assistant."
+        if not ok_:
+            return await msg.edit(M(
+                "Assistant Can't Join This Group",
+                "Make me admin with Invite users permission, or add the assistant account manually.\n\n{e}",
+                "❌", expand=True, e=f"<code>{html.escape(err)}</code>"))
+        if force:   # /fplay or a direct link: play the top result straight away
+            return await asyncio.wait_for(add_song(m.chat.id, query, by, msg), 90)
 
-    results = await asyncio.to_thread(search_results, query)
-    if not results:
-        return await msg.edit(bad("No results found. Try a different name.", title="Nothing Found"))
-    text = M("Results", "Search: {q}\n\n👇 Tap the correct song", "🔎", q=f"<i>{html.escape(query[:50])}</i>")
-    rows = []
-    for i, r in enumerate(results):
-        dur = fmt_time(r["duration"]) if r["duration"] else "LIVE"
-        label = f"{r['title'][:34]} • {r['channel'][:14]} • {dur}"
-        rows.append([B(label, f"pick:{i}", style="primary")])
-    rows.append([B("✖️ Cancel", "pickcancel", style="danger")])
-    await msg.edit(text, reply_markup=KB(rows))
-    key = (m.chat.id, msg.id)
-    pending[key] = {"results": results, "user": m.from_user.id if m.from_user else 0, "by": by}
-    asyncio.create_task(expire_pending(key, msg))
+        try:
+            results = await asyncio.wait_for(asyncio.to_thread(search_results, query), 45)
+        except asyncio.TimeoutError:
+            results = []
+        if not results:
+            return await msg.edit(bad("No results found (or YouTube blocked the search). Try /fplay <name>, "
+                                      "a different name, or add YouTube cookies.", title="Nothing Found"))
+        text = M("Results", "Search: {q}\n\n👇 Tap the correct song", "🔎", q=f"<i>{html.escape(query[:50])}</i>")
+        rows = []
+        for i, r in enumerate(results):
+            dur = fmt_time(r["duration"]) if r["duration"] else "LIVE"
+            label = f"{r['title'][:34]} • {r['channel'][:14]} • {dur}"
+            rows.append([B(label, f"pick:{i}", style="primary")])
+        rows.append([B("✖️ Cancel", "pickcancel", style="danger")])
+        await msg.edit(text, reply_markup=KB(rows))
+        key = (m.chat.id, msg.id)
+        pending[key] = {"results": results, "user": m.from_user.id if m.from_user else 0, "by": by}
+        asyncio.create_task(expire_pending(key, msg))
+    except Exception as e:
+        logging.exception("play failed")
+        try:
+            await msg.edit(M("Something Went Wrong", "{e}", "❌", expand=True,
+                             e=f"<code>{html.escape(repr(e)[:350])}</code>"))
+        except Exception:
+            pass
 
 
 async def handle_pick(cb):
