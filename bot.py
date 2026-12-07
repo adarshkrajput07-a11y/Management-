@@ -416,6 +416,15 @@ async def ensure_assistant(chat_id, username=None):
 
     if await known():
         return True, ""
+    # A fresh session doesn't know its chats yet: load them so an assistant that is
+    # already a member can be resolved by id.
+    try:
+        async for _ in assistant.get_dialogs(limit=500):
+            pass
+    except Exception as e:
+        errs.append(f"dialogs: {e}")
+    if await known():
+        return True, ""
     if username:
         try:
             await assistant.join_chat(username)
