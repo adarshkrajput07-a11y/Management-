@@ -381,10 +381,20 @@ async def strip_buttons(chat_id, t):
             pass
 
 
+async def delete_card(chat_id, t):
+    """Remove the old now-playing card (falls back to just removing its buttons)."""
+    if t and t.get("msg_id"):
+        try:
+            await bot.delete_messages(chat_id, t["msg_id"])
+        except Exception:
+            await strip_buttons(chat_id, t)
+
+
 async def do_skip(chat_id):
     q = queues.get(chat_id, [])
     last = q.pop(0) if q else None
-    await strip_buttons(chat_id, last)
+    stop_progress(chat_id)
+    await delete_card(chat_id, last)
     status, icon = "Started Streaming On VC", "💜"
     if not q and last and is_auto(chat_id):
         vid = await asyncio.to_thread(get_related, last, set(history.get(chat_id, [])))
@@ -405,6 +415,16 @@ async def do_skip(chat_id):
 async def ensure_assistant(chat_id, username=None):
     """Get the assistant into the group. Returns (ok, error_text)."""
     errs = []
+    try:
+        me = assistant.me or await assistant.get_me()
+        errs.append(f"assistant account: @{me.username} id={me.id}")
+        try:
+            mem = await bot.get_chat_member(chat_id, me.id)
+            errs.append(f"group says assistant status: {mem.status.name}")
+        except Exception as e:
+            errs.append(f"group says assistant: {e}")
+    except Exception as e:
+        errs.append(f"assistant me: {e}")
 
     async def known():
         try:
@@ -438,7 +458,7 @@ async def ensure_assistant(chat_id, username=None):
         link = await bot.export_chat_invite_link(chat_id)
     except Exception as e:
         errs.append(f"invite link: {e}")
-        return False, "\n".join(errs[-3:])
+        return False, "\n".join(errs[-8:])
     try:
         await assistant.join_chat(link)
     except UserAlreadyParticipant:
@@ -450,7 +470,7 @@ async def ensure_assistant(chat_id, username=None):
         errs.append(f"join link: {e}")
     if await known():
         return True, ""
-    return False, "\n".join(errs[-3:])
+    return False, "\n".join(errs[-8:])
 
 
 # ───────────────────────── commands ─────────────────────────
@@ -508,7 +528,7 @@ async def play(_, m):
             return await msg.edit(M(
                 "Assistant Can't Join This Group",
                 "Make me admin with Invite users permission, or add the assistant account manually.\n\n{e}",
-                "❌", expand=True, e=f"<code>{html.escape(err)}</code>"))
+                "❌", e=f"<code>{html.escape(err)}</code>"))
         if force:   # /fplay or a direct link: play the top result straight away
             return await asyncio.wait_for(add_song(m.chat.id, query, by, msg), 90)
 
@@ -590,7 +610,8 @@ async def skip_cmd(_, m):
 async def do_stop(chat_id):
     q = queues.get(chat_id, [])
     if q:
-        await strip_buttons(chat_id, q[0])
+        stop_progress(chat_id)
+        await delete_card(chat_id, q[0])
     queues[chat_id] = []
     await start_stream(chat_id)
 

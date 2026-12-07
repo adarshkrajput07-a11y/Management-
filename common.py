@@ -404,8 +404,16 @@ async def extract_user(c, m):
     """-> (user_id, display_name, remaining_args). Reply > text_mention > numeric id > @username."""
     args = get_args(m)
     r = m.reply_to_message
-    if r and r.from_user:
-        return r.from_user.id, full_name(r.from_user), args
+    rid = getattr(m, "reply_to_message_id", None) or (r.id if r else None)
+    if rid and not (r and r.from_user):   # sender missing: fetch the replied message again
+        try:
+            r = await c.get_messages(m.chat.id, rid)
+        except Exception:
+            pass
+    if r and not getattr(r, "empty", False):
+        u = r.from_user or next(iter(r.new_chat_members or []), None) or r.left_chat_member
+        if u:
+            return u.id, full_name(u), args
     for e in (m.entities or m.caption_entities or []):
         if e.type == MessageEntityType.TEXT_MENTION and e.user:
             return e.user.id, full_name(e.user), args[1:]
