@@ -19,9 +19,12 @@ from common import SUPPORT_URL, OWNER_URL, BOT_NAME, grid  # noqa: F401
 # name -> (emoji, button colour, page body).  Bodies are static templates (fx-styled, quoted).
 HELP = {
     "Music": ("🎵", "success",
-              "/play &lt;song&gt; – search and pick\n/fplay &lt;song/link&gt; – play instantly\n"
+              "/play &lt;song/link&gt; – play instantly\n"
               "/pause, /resume, /skip\n/stop – stop and leave the voice chat\n/queue – up next\n"
-              "/autoplay [on/off] – keep the music going\n/tagall [text] – mention everyone, /cancel to stop"),
+              "/autoplay [on/off] – keep the music going\nCard buttons: seek, loop, shuffle, filters, settings\n/tagall [text] – mention everyone, /cancel to stop"),
+    "Games": ("🎮", "success",
+              "/uno, /ludo, /ttt, /endgame\n/new4, /new5, /new6, /endword\n/c4, /rps, /hangman, /math, /guess\n/dice, /dart, /basket, /football, /bowling, /slot\n/word – start a word round\n/wordgame on/off – a word every 2h\n/top – diamonds"),
+    "Chat": ("💬", "primary", "Say my name or reply to me to chat.\n/chatbot on/off (admins)"),
     "Admin": ("👑", "primary",
               "/promote &lt;reply/@user/id&gt; [title] – e.g. /promote @user Captain\n/demote &lt;reply/@user/id&gt;\n/adminlist\n/admincache – refresh admin cache\n/adminerror &lt;on/off&gt;"),
     "Bans": ("🔨", "danger",
@@ -65,9 +68,11 @@ HELP = {
     "Misc": ("✨", "primary", "/id – chat and user IDs\n/info – user info\n/ping\nReply with /report or @admin to alert admins."),
 }
 
-MAIN_BODY = ("Music streaming in voice chats + a full group manager.\n"
-             "Flood control, warnings, locks, blocklists, custom welcomes and filters with media.\n\n"
-             "Tap a module below to learn more.")
+MAIN_BODY = ("🎵 <b>Music</b> in voice chats with filters\n"
+             "🎮 <b>Games</b> and word drops for diamonds\n"
+             "💬 <b>Chat</b> with me any time\n"
+             "🛡 <b>Management</b> to keep your group safe\n\n"
+             "<i>Tap a button below to explore.</i>")
 
 
 def _main_kb():
@@ -84,7 +89,7 @@ def _page(key):
 async def start(c, m):
     if m.chat.type != ChatType.PRIVATE:
         return await m.reply_text(
-            M("I'm Alive!", "Send /help in private for the full guide.\nUse /play to start the music.", "💜", foot=True),
+            M("I'm Alive!", "Send /help in private for the full guide.\nUse /play to start the music.", "✨", foot=True),
             reply_markup=KB([[B("📚 Help", url=f"https://t.me/{c.me.username}?start=help", style="primary")]]))
     if len(m.command) > 1 and m.command[1] == "help":
         return await help_cmd(c, m)
@@ -95,7 +100,8 @@ async def start(c, m):
 def _start_panel(c):
     rows = [[B("➕ Add me to your group", url=f"https://t.me/{c.me.username}?startgroup=true", style="success")],
             [B("🎵 Music", "help:Music", style="primary"), B("🛡 Management", "help:Admin", style="danger")],
-            [B("📚 All commands", "help:back", style="primary")]]
+            [B("🎮 Games", "help:Games", style="success"), B("💬 Chat", "help:Chat", style="primary")],
+            [B("📚 All commands", "help:back", style="danger")]]
     extra = []
     if SUPPORT_URL:
         extra.append(B("💬 Support", url=SUPPORT_URL, style="success"))
@@ -104,8 +110,7 @@ def _start_panel(c):
     if extra:
         rows.append(extra)
     text = M(f"Welcome to {BOT_NAME}",
-             "Hey! I play music in your voice chats and keep your group in order.\n"
-             "Add me, make me admin, and use /help to see everything I can do.", "💜", foot=True)
+             "👋 Hey, I'm your group's new friend!\n\n" + MAIN_BODY, "✨", foot=True)
     return text, {"reply_markup": KB(rows)}
 
 
@@ -207,6 +212,7 @@ def register_misc(app):
     app.add_handler(MessageHandler(report, filters.group & filters.regex(re.compile(r"(?i)^@admins?\b"))), group=4)
     app.add_handler(CallbackQueryHandler(help_cb, filters.regex(r"^help:")))
     app.add_handler(CallbackQueryHandler(home_cb, filters.regex(r"^home:")))
+    app.add_handler(CallbackQueryHandler(promote_cb, filters.regex(r"^pr:")))
     app.add_handler(MessageHandler(track, filters.all), group=-2)
 
 
@@ -399,30 +405,91 @@ def register_moderation(app):
 
 
 # ════════════════════ admin ════════════════════
+RIGHTS = {
+    "can_delete_messages": "Delete messages",
+    "can_restrict_members": "Ban / mute",
+    "can_pin_messages": "Pin messages",
+    "can_invite_users": "Invite users",
+    "can_manage_video_chats": "Voice chats",
+    "can_change_info": "Change group info",
+    "can_promote_members": "Add new admins",
+}
+DEFAULT_ON = ("can_delete_messages", "can_restrict_members", "can_pin_messages",
+              "can_invite_users", "can_manage_video_chats")
+promotions = {}  # (chat_id, message_id) -> pending promotion
+
+
+async def grantable(c, chat_id, user):
+    """Rights this admin may hand out: never more than they hold themselves."""
+    if user is None or user.id in OWNERS:
+        return set(RIGHTS)
+    mem = await get_member(c, chat_id, user.id)
+    if mem and mem.status == ChatMemberStatus.OWNER:
+        return set(RIGHTS)
+    if not mem or mem.status != ChatMemberStatus.ADMINISTRATOR or not mem.privileges:
+        return set()
+    if not mem.privileges.can_promote_members:
+        return set()
+    return {r for r in RIGHTS if getattr(mem.privileges, r, False)}
+
+
+def promote_view(p):
+    btns = [B(f"{'✅' if k in p['on'] else '❌'} {label}", f"pr:{k}",
+              style="success" if k in p["on"] else "danger") for k, label in RIGHTS.items()]
+    rows = grid(btns, 2) + [[B("✔️ Confirm", "pr:ok", style="primary"), B("✖️ Cancel", "pr:no", style="danger")]]
+    body = "User: {u}\nTap to choose the rights, then press Confirm."
+    return M("Promote", body, "👑", u=mention(p["uid"], p["name"])), KB(rows)
+
+
 @admin_only("can_promote_members")
 async def promote(c, m):
     uid, name, rest = await extract_user(c, m)
     if not uid:
         return await m.reply_text(bad("Reply to a user or give an ID/@username.\n"
                                       "Add a title after it: /promote @user Captain"))
-    title = " ".join(rest).strip()[:16]
+    allowed = await grantable(c, m.chat.id, m.from_user)
+    p = {"uid": uid, "name": name, "title": " ".join(rest).strip()[:16],
+         "on": set(DEFAULT_ON) & allowed, "by": m.from_user.id if m.from_user else None}
+    text, kb = promote_view(p)
+    msg = await m.reply_text(text, reply_markup=kb)
+    promotions[(m.chat.id, msg.id)] = p
+
+
+async def promote_cb(c, q):
+    chat_id, key = q.message.chat.id, (q.message.chat.id, q.message.id)
+    p = promotions.get(key)
+    if not p:
+        return await q.answer("This request expired. Use /promote again.", show_alert=True)
+    allowed = await grantable(c, chat_id, q.from_user)
+    if not allowed or (p["by"] and q.from_user.id != p["by"]):
+        return await q.answer("Only the admin who used /promote can choose.", show_alert=True)
+    act = q.data.split(":", 1)[1]
+    if act in RIGHTS:
+        if act not in allowed:
+            return await q.answer("You don't have this right yourself.", show_alert=True)
+        p["on"].symmetric_difference_update({act})
+        text, kb = promote_view(p)
+        await q.answer()
+        return await q.message.edit_text(text, reply_markup=kb)
+    promotions.pop(key, None)
+    await q.answer()
+    if act != "ok":
+        return await q.message.edit_text(M("Cancelled", "Nobody was promoted.", "✖️"))
+    granted = p["on"] & allowed
     try:
-        await c.promote_chat_member(m.chat.id, uid, priv(
-            can_manage_chat=True, can_delete_messages=True, can_restrict_members=True,
-            can_pin_messages=True, can_invite_users=True, can_manage_video_chats=True))
+        await c.promote_chat_member(chat_id, p["uid"], priv(can_manage_chat=True, **{r: True for r in granted}))
     except RPCError as e:
-        return await m.reply_text(bad("Failed: {e}", e=esc(emsg(e))))
-    clear_admin_cache(m.chat.id)
-    body, kw = "User: {u}", {"u": mention(uid, name)}
-    if title:
+        return await q.message.edit_text(bad("Failed: {e}", e=esc(emsg(e))))
+    clear_admin_cache(chat_id)
+    lines = [f"✅ {label}" for r, label in RIGHTS.items() if r in granted] or ["Basic admin only"]
+    if p["title"]:
         try:
-            await c.set_administrator_title(m.chat.id, uid, title)
-            body += "\nTitle: {t}"
-            kw["t"] = esc(title)
+            await c.set_administrator_title(chat_id, p["uid"], p["title"])
+            lines.append(f"Title: {esc(p['title'])}")
         except RPCError as e:
-            body += "\nTitle failed: {e}"
-            kw["e"] = esc(emsg(e))
-    await m.reply_text(M("Promoted", body, "👑", **kw))
+            lines.append(f"Title failed: {esc(emsg(e))}")
+    await q.message.edit_text(M("Promoted", "User: {u}\n{r}", "👑", u=mention(p["uid"], p["name"]),
+                                r="\n".join(lines)))
 
 
 @admin_only("can_promote_members")
@@ -1138,7 +1205,7 @@ def register_content(app):
 
 # ════════════════════ greetings ════════════════════
 DEFAULT_WELCOME = {
-    "text": ("<b>💜 𝗪𝗲𝗹𝗰𝗼𝗺𝗲!</b>\n\n<blockquote><b>✨ Hey {mention}, welcome to {chatname}! 👋\n"
+    "text": ("<b>✨ 𝗪𝗲𝗹𝗰𝗼𝗺𝗲!</b>\n\n<blockquote><b>✨ Hey {mention}, welcome to {chatname}! 👋\n"
              "🎧 Play music with /play • 📜 Read the /rules</b></blockquote>"),
     "type": None, "file_id": None, "buttons": []}
 DEFAULT_GOODBYE = {
@@ -1153,7 +1220,7 @@ async def on_join(c, m):
         if u.id == c.me.id:
             await m.reply_text(
                 M("Thanks for adding me!", "Make me an admin (delete messages + ban users + invite users) and "
-                  "start a voice chat.\nSend /help to see everything I can do.", "💜", foot=True),
+                  "start a voice chat.\nSend /help to see everything I can do.", "✨", foot=True),
                 reply_markup=KB([[B("📚 Commands", url=f"https://t.me/{c.me.username}?start=help", style="primary")]]))
             continue
         note_join(chat.id)

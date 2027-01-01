@@ -110,7 +110,7 @@ db = SimpleNamespace(get=_db_get, put=_db_put, delete=_db_delete, items=_db_item
 # ───────────────────────── style ─────────────────────────
 
 
-BOT_NAME = os.getenv("BOT_NAME", "Matrix Supreme")
+BOT_NAME = os.getenv("BOT_NAME", "Zyro")
 SUPPORT_URL = os.getenv("SUPPORT_URL", "")
 OWNER_URL = os.getenv("OWNER_URL", "")
 
@@ -157,14 +157,14 @@ def fx(s):
 
 
 # ───────────────────────── quoted panels ─────────────────────────
-def M(title, body="", icon="💜", *, foot=False, expand=False, **kw):
-    """Bold header line + bold quoted body (+ optional brand footer)."""
-    out = f"<b>{icon} {fx(title)}</b>" if title else ""
+def M(title, body="", icon="✨", *, foot=False, expand=False, **kw):
+    """Bold title, thin divider, quoted body and optional brand footer."""
+    out = f"{icon} <b>{fx(title)}</b>\n<code>━━━━━━━━━━━━━━</code>" if title else ""
     if body:
         tag = "blockquote expandable" if expand else "blockquote"
-        out += ("\n\n" if out else "") + f"<{tag}><b>{fx(body)}</b></{tag.split()[0]}>"
+        out += ("\n" if out else "") + f"<{tag}>{body}</blockquote>"
     if foot:
-        out += f"\n\n<b>💜 {esc(BOT_NAME)}</b>"
+        out += f"\n⚡ <i>Powered by</i> <b>{esc(BOT_NAME)}</b>"
     for k, v in kw.items():
         out = out.replace("{" + k + "}", str(v))
     return out
