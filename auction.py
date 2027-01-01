@@ -262,6 +262,58 @@ async def photo_for(name):
     return f, False
 
 
+# ═════════════ GIFs and team logos (GIFs per group, logos shared) ═════════════
+GIF_TEXT = {"bid": ("NEW BID!", (20, 90, 200)), "sold": ("SOLD!", (20, 140, 70)),
+            "unsold": ("UNSOLD", (170, 40, 40))}
+_default_gifs = {}
+
+
+def default_gif(kind):
+    """A small pulsing banner, used until the auctioneer adds GIFs."""
+    text, color = GIF_TEXT[kind]
+    frames = []
+    for size in (56, 64, 72, 80, 88, 80, 72, 64):
+        img = Image.new("RGB", (480, 270), color)
+        d = ImageDraw.Draw(img)
+        d.rectangle((14, 14, 466, 256), outline=(255, 210, 60), width=6)
+        d.text((240, 135), text, font=_font(size), fill="white", anchor="mm")
+        frames.append(img)
+    f = io.BytesIO()
+    frames[0].save(f, "GIF", save_all=True, append_images=frames[1:], duration=90, loop=0)
+    f.seek(0)
+    f.name = f"{kind}.gif"
+    return f
+
+
+async def gif_post(chat, kind, text, reply_to=None):
+    """Send `text` on a random GIF of this kind; plain text if the GIF fails."""
+    saved = db.get(chat, "gif", kind) or []
+    source = random.choice(saved) if saved else _default_gifs.get(kind) or default_gif(kind)
+    try:
+        if reply_to:
+            msg = await reply_to.reply_animation(source, caption=text)
+        else:
+            msg = await bot.send_animation(chat, source, caption=text)
+        if not saved and getattr(msg, "animation", None):
+            _default_gifs[kind] = msg.animation.file_id  # upload only once
+    except Exception:
+        logging.exception("gif failed")
+        await bot.send_message(chat, text)
+
+
+async def send_logo(chat, team, text=None):
+    """Send the team's uploaded logo; returns False if there is none."""
+    logo = db.get(0, "logo", team.lower())  # one logo for every group
+    if not logo:
+        return False
+    try:
+        await bot.send_photo(chat, logo, caption=text or E(team))
+        return True
+    except Exception:
+        logging.exception("logo failed")
+        return False
+
+
 # ───────────── helpers ─────────────
 def load(chat):
     if chat not in state:
@@ -459,8 +511,10 @@ async def sold(chat, key, how="Bought"):
               if a["mode"] == "mini" and lot["os"] and price > 1800 else "")
     a.update(lot=None, last={"team": key, "lot": lot})
     save(chat)
-    await say(chat, "SOLD!", f"<b>{E(lot['n'])}</b> → <b>{E(t['name'])}</b> for <b>{money(price)}</b>"
-              f"{' (RTM)' if how == 'RTM' else ''}\nPurse left: {money(t['purse'])}{capped}\nAuctioneer: {HOST}", "✅")
+    body = (f"<b>{E(lot['n'])}</b> → <b>{E(t['name'])}</b> for <b>{money(price)}</b>"
+            f"{' (RTM)' if how == 'RTM' else ''}\nPurse left: {money(t['purse'])}{capped}\nAuctioneer: {HOST}")
+    await gif_post(chat, "sold", M("SOLD!", "{b}", "✅", b=body))
+    await send_logo(chat, t["name"])
     await advance(chat)
 
 
@@ -477,7 +531,7 @@ async def expire(chat):
             a["unsold"].append(lot)
             a["lot"] = None
             save(chat)
-            await say(chat, "Unsold", f"<b>{E(lot['n'])}</b> went unsold.", "❌")
+            await gif_post(chat, "unsold", M("Unsold", "{b}", "❌", b=f"<b>{E(lot['n'])}</b> went unsold."))
             return await advance(chat)
         todo, i = calls(a), a.get("call", 0)
         if i < len(todo):
@@ -539,7 +593,11 @@ Sets are built in. Optional: /clearsets, /addset
 /rtm – Mega only
 
 <b>Everyone</b>
-/teams · /purse · /sets · /unsold"""
+/team [name] · /teams · /purse · /sets · /unsold
+
+<b>GIFs and logos</b> (reply to the file)
+/addgif bid|sold|unsold · /delgifs bid
+/setlogo CSK"""
 
 
 def menu_kb():
@@ -595,6 +653,8 @@ async def command(_, m):
             return await show(m, a, name)
         if name == "bid":
             return await bid(m, a, arg)
+        if name == "team":
+            return await show_team(m, a, arg)
         if name == "rtm":
             key = team_of(a, user)
             lot = a["lot"]
@@ -614,6 +674,24 @@ async def command(_, m):
             return arm(chat, a["timer"])
         if not may_run(a, user):
             return await m.reply(bad("Only the auctioneer can do that."))
+        if name in ("addgif", "delgifs"):
+            kind = arg.lower()
+            reply = m.reply_to_message
+            gif = getattr(m, "animation", None) or (reply.animation if reply else None)
+            if kind not in GIF_TEXT or name == "addgif" and not gif:
+                return await m.reply(usage("Reply to a GIF with /addgif bid, sold or unsold"))
+            saved = (db.get(chat, "gif", kind) or []) + [gif.file_id] if name == "addgif" else []
+            db.put(chat, "gif", kind, saved[-30:])
+            return await m.reply(ok(f"{len(saved[-30:])} {kind} GIFs saved."))
+        if name == "setlogo":
+            if user.id not in OWNERS:
+                return await m.reply(bad("Logos apply to every group, so only the bot owner can set them."))
+            reply = m.reply_to_message
+            photo = m.photo or (reply.photo if reply else None)
+            if not arg or not photo:
+                return await m.reply(usage("Reply to a logo picture with /setlogo CSK"))
+            db.put(0, "logo", arg.lower(), photo.file_id)
+            return await m.reply(ok(E(f"Logo saved for {arg}.")))
         if name in ("setimg", "delimg"):
             reply = m.reply_to_message
             photo = m.photo or (reply.photo if reply else None)
@@ -624,6 +702,21 @@ async def command(_, m):
                 return await m.reply(ok(E(f"Photo saved for {arg}.")))
             return await m.reply(ok("Photo removed.") if del_photo(arg) else bad("No saved photo for that name."))
         await admin(m, a, name, arg)
+
+
+async def show_team(m, a, arg):
+    key = arg.lower() if arg else team_of(a, m.from_user)
+    t = a["teams"].get(key)
+    if not t:
+        return await m.reply(usage("/team (your squad) or /team CSK"))
+    body = "\n".join(squad_lines(t)) or "No players yet"
+    text = M(t["name"] if "<" not in t["name"] else "Team", "{b}", "🏏", b=E(
+        f"{body}\n\nPurse left: {money(t['purse'])}\nPlayers {len(t['squad'])}/{SQUAD_MAX} · "
+        f"Overseas {sum(p['os'] for p in t['squad'])}/{OS_MAX}"))
+    if len(text) <= 1000 and await send_logo(m.chat.id, t["name"], text):
+        return
+    await send_logo(m.chat.id, t["name"])
+    await m.reply(text)
 
 
 async def check_images(m):
@@ -664,8 +757,8 @@ async def bid(m, a, arg):
         return await m.reply(bad(why))
     a.update(bid=price, leader=key)
     save(chat)
-    await m.reply(M("New Bid", "{b}", "💰", b=f"<b>{E(a['teams'][key]['name'])}</b>: "
-                    f"<b>{money(price)}</b> for {E(lot['n'])}"))
+    await gif_post(chat, "bid", M("New Bid", "{b}", "💰", b=f"<b>{E(a['teams'][key]['name'])}</b>: "
+                                  f"<b>{money(price)}</b> for {E(lot['n'])}"), reply_to=m)
     if raising:
         await refresh_lot(chat)
         return await ask_match(chat)
@@ -919,7 +1012,8 @@ async def show(m, a, name):
 
 COMMANDS = ["auction", "auchelp", "addteam", "addvc", "retain", "unretain", "addset", "setpurse", "settimer",
             "setgap", "startauction", "pauseauc", "resumeauc", "skiplot", "startunsold", "accelerated",
-            "endauction", "sold", "pass", "addcap", "clearsets", "setimg", "delimg", "checkimages", "auctioneer", "undosale", "bid", "rtm", "teams", "purse", "sets", "unsold"]
+            "endauction", "sold", "pass", "addcap", "clearsets", "setimg", "delimg", "checkimages", "auctioneer", "undosale", "bid", "rtm", "teams", "team", "purse", "sets", "unsold",
+            "addgif", "delgifs", "setlogo"]
 
 
 def register_auction(app):
