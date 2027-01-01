@@ -2,7 +2,9 @@
 import asyncio
 import html
 import io
+import json
 import logging
+import os
 import random
 import re
 
@@ -28,26 +30,26 @@ SETS = [
     ("Batters", 150, "Yashasvi Jaiswal:RR, Abhishek Sharma:SRH, Ruturaj Gaikwad:CSK, Sai Sudharsan:GT, "
      "Tilak Varma:MI, Rajat Patidar:RCB, Rinku Singh:KKR, Ajinkya Rahane:KKR, Devdutt Padikkal:RCB, "
      "Karun Nair:DC, David Miller*:DC, Tim David*:RCB, Shimron Hetmyer*:RR, Aiden Markram*:LSG, "
-     "Dewald Brevis*:CSK, Pathum Nissanka*:DC, Rovman Powell*:KKR, Sherfane Rutherford*:MI"),
+     "Dewald Brevis*:CSK, Pathum Nissanka*:DC, Rovman Powell*:KKR, Sherfane Rutherford*:MI, Prithvi Shaw, Rahul Tripathi, Nitish Rana, Manish Pandey, Mayank Agarwal, Sarfaraz Khan, Harry Brook*, Devon Conway*, Jake Fraser-McGurk*, Ben Duckett*"),
     ("Wicketkeepers", 150, "Sanju Samson:CSK, Ishan Kishan:SRH, Dhruv Jurel:RR, Jitesh Sharma:RCB, "
      "Prabhsimran Singh:PBKS, Abishek Porel:DC, Heinrich Klaasen*:SRH, Nicholas Pooran*:LSG, Phil Salt*:RCB, "
-     "Quinton de Kock*:MI, Tristan Stubbs*:DC, Ryan Rickelton*:MI, Josh Inglis*:LSG, Finn Allen*:KKR"),
+     "Quinton de Kock*:MI, Tristan Stubbs*:DC, Ryan Rickelton*:MI, Josh Inglis*:LSG, Finn Allen*:KKR, Rahmanullah Gurbaz*, Jonny Bairstow*, Anuj Rawat, Kumar Kushagra, Urvil Patel, Robin Minz"),
     ("All-rounders", 150, "Ravindra Jadeja:RR, Axar Patel:DC, Shivam Dube:CSK, Washington Sundar:GT, "
      "Krunal Pandya:RCB, Nitish Kumar Reddy:SRH, Riyan Parag:RR, Venkatesh Iyer:RCB, Shardul Thakur:MI, "
      "Sunil Narine*:KKR, Cameron Green*:KKR, Mitchell Marsh*:LSG, Marcus Stoinis*:PBKS, Marco Jansen*:PBKS, "
      "Sam Curran*:RR, Liam Livingstone*:SRH, Will Jacks*:MI, Rachin Ravindra*:KKR, Azmatullah Omarzai*:PBKS, "
-     "Jason Holder*:GT, Mitchell Santner*:MI"),
+     "Jason Holder*:GT, Mitchell Santner*:MI, Ben Stokes*, Glenn Maxwell*, Daryl Mitchell*, Romario Shepherd*, Jacob Bethell*, Corbin Bosch*, Wiaan Mulder*, Deepak Hooda, Vijay Shankar, Shahbaz Ahmed, Ramandeep Singh"),
     ("Fast Bowlers", 150, "Mohammed Siraj:GT, Arshdeep Singh:PBKS, Mohammed Shami:LSG, Bhuvneshwar Kumar:RCB, "
      "Prasidh Krishna:GT, Harshit Rana:KKR, Deepak Chahar:MI, Khaleel Ahmed:CSK, Harshal Patel:SRH, "
      "T Natarajan:DC, Avesh Khan:LSG, Mayank Yadav:LSG, Trent Boult*:MI, Mitchell Starc*:DC, "
      "Josh Hazlewood*:RCB, Jofra Archer*:RR, Kagiso Rabada*:GT, Matheesha Pathirana*:KKR, "
-     "Lockie Ferguson*:PBKS, Anrich Nortje*:LSG, Nathan Ellis*:CSK, Matt Henry*:CSK"),
+     "Lockie Ferguson*:PBKS, Anrich Nortje*:LSG, Nathan Ellis*:CSK, Matt Henry*:CSK, Akash Deep, Mukesh Kumar, Umran Malik, Sandeep Sharma, Tushar Deshpande, Ishant Sharma, Jaydev Unadkat, Akash Madhwal, Gerald Coetzee*, Lungi Ngidi*, Spencer Johnson*, Nuwan Thushara*"),
     ("Spinners", 100, "Kuldeep Yadav:DC, Yuzvendra Chahal:PBKS, Varun Chakaravarthy:KKR, Ravi Bishnoi:RR, "
-     "Rahul Chahar:CSK, Noor Ahmad*:CSK, Wanindu Hasaranga*:LSG, Akeal Hosein*:CSK"),
+     "Rahul Chahar:CSK, Noor Ahmad*:CSK, Wanindu Hasaranga*:LSG, Akeal Hosein*:CSK, Sai Kishore, Mayank Markande, Suyash Sharma, Digvesh Rathi, Maheesh Theekshana*, Adam Zampa*, Keshav Maharaj*, Allah Ghazanfar*"),
     ("Uncapped", 30, "Vaibhav Suryavanshi:RR, Ayush Mhatre:CSK, Priyansh Arya:PBKS, Angkrish Raghuvanshi:KKR, "
      "Naman Dhir:MI, Ayush Badoni:LSG, Shashank Singh:PBKS, Nehal Wadhera:PBKS, Abdul Samad:LSG, "
      "Anshul Kamboj:CSK, Vaibhav Arora:KKR, Yash Dayal:RCB, Prashant Veer:CSK, Kartik Sharma:CSK, "
-     "Shahrukh Khan:GT, Mohsin Khan:LSG"),
+     "Shahrukh Khan:GT, Mohsin Khan:LSG, Ashutosh Sharma, Vipraj Nigam, Sameer Rizvi, Aniket Verma, Rahul Tewatia, Anukul Roy, Ashwani Kumar, Musheer Khan"),
 ]
 
 
@@ -82,16 +84,47 @@ def saved_photo(name):
     return db.get(0, "pimg", photo_key(name))
 
 
+MY_PHOTOS = "player_photos"  # your own files, e.g. player_photos/Virat Kohli.jpg
+CACHE = os.path.join(os.path.dirname(os.getenv("DB_PATH", "matrix.db")) or ".", "player_cache")
+last_error = ""
+
+
+def local_photo(name):
+    for folder in (MY_PHOTOS, CACHE):
+        for ext in ("jpg", "jpeg", "png"):
+            path = os.path.join(folder, f"{name}.{ext}")
+            if os.path.isfile(path):
+                with open(path, "rb") as f:
+                    return f.read()
+    return None
+
+
+async def _get(s, url, **kw):
+    """GET with a short wait and retry when Wikipedia says 429 (too many requests)."""
+    global last_error
+    for attempt in range(3):
+        async with s.get(url, **kw) as r:
+            if r.status == 200:
+                return await r.read()
+            last_error = f"HTTP {r.status}"
+            if r.status != 429:
+                return None
+        await asyncio.sleep(5 * (attempt + 1))
+    return None
+
+
 async def wiki_photo(name):
     """Bytes of the player's Wikipedia lead photo, only if the page really is that cricketer."""
+    global last_error
     params = {"action": "query", "format": "json", "generator": "search",
               "gsrsearch": f"{name} cricketer", "gsrlimit": "3",
-              "prop": "pageimages|description", "piprop": "thumbnail", "pithumbsize": "800"}
+              "prop": "pageimages|description", "piprop": "thumbnail",
+              "pithumbsize": "500", "pilimit": "3"}  # 500 is a standard Wikimedia size
     words = photo_key(name).split()
     try:
-        async with aiohttp.ClientSession(headers=HEADERS, timeout=aiohttp.ClientTimeout(total=8)) as s:
-            async with s.get(API, params=params) as r:
-                pages = (await r.json()).get("query", {}).get("pages", {})
+        async with aiohttp.ClientSession(headers=HEADERS, timeout=aiohttp.ClientTimeout(total=10)) as s:
+            raw = await _get(s, API, params=params)
+            pages = json.loads(raw).get("query", {}).get("pages", {}) if raw else {}
             for page in sorted(pages.values(), key=lambda p: p.get("index", 9)):
                 title = page["title"].lower().split(" (")[0]
                 url = page.get("thumbnail", {}).get("source")
@@ -99,12 +132,40 @@ async def wiki_photo(name):
                     continue
                 if words[-1] not in title.split() or title[0] != words[0][0]:
                     continue
-                async with s.get(url) as img:
-                    if img.status == 200:
-                        return await img.read()
+                return await _get(s, url)
     except Exception as e:
+        last_error = repr(e)[:150]
         logging.warning("photo lookup failed for %s: %r", name, e)
     return None
+
+
+async def get_photo(name):
+    """Photo bytes from disk, else download once and keep a copy."""
+    data = local_photo(name)
+    if data:
+        return data
+    data = await wiki_photo(name)
+    if data:
+        try:
+            os.makedirs(CACHE, exist_ok=True)
+            with open(os.path.join(CACHE, f"{name}.jpg"), "wb") as f:
+                f.write(data)
+        except OSError:
+            logging.exception("could not save photo")
+    return data
+
+
+async def prefetch_photos():
+    """Run at startup so pictures are ready before anyone plays."""
+    names = [p["n"] for p in ipl_players()]
+    found = 0
+    for n in names:
+        if saved_photo(n) or local_photo(n):
+            found += 1
+            continue
+        found += bool(await get_photo(n))
+        await asyncio.sleep(1)  # be gentle with Wikipedia
+    logging.info("player photos ready: %s/%s %s", found, len(names), last_error)
 
 
 def _font(size):
@@ -133,7 +194,7 @@ async def photo_for(name):
     fid = saved_photo(name)
     if fid:
         return fid, False
-    data = await wiki_photo(name)
+    data = await get_photo(name)
     if data:
         f = io.BytesIO(data)
         f.name = "player.jpg"
@@ -405,6 +466,7 @@ HELP = """<b>Auctioneer</b>
 /addvc Team Name @username
 /retain Team | Player | price | os | uncapped
 (Mega: leave price out for IPL slabs)
+/unretain Team | Player
 Sets are built in. Optional: /clearsets, /addset
 <code>Name | base | os | prev=Team</code>
 /setpurse 120 (crore) · /auctioneer @user
@@ -516,10 +578,12 @@ async def check_images(m):
     await m.reply(M("Checking Photos", f"{len(players)} players. This can take a few minutes.", "🖼"))
     missing = []
     for n in players:
-        if not saved_photo(n) and not await wiki_photo(n):
+        if not saved_photo(n) and not await get_photo(n):
             missing.append(n)
         await asyncio.sleep(0.3)
     body = "\n".join(missing) or "Every player has a photo."
+    if missing and last_error:
+        body = f"Last download error: {last_error}\n\n{body}"
     await m.reply(M("Players Without A Photo" if missing else "Photos Ready", "{b}", "🖼",
                     expand=True, b=E(body[:3500])))
 
@@ -589,7 +653,17 @@ async def admin(m, a, name, arg):
         if not t or len(f) < 2 or not f[1]:
             return await m.reply(usage("/retain Team | Player | price | os | uncapped"))
         flags = [x.lower() for x in f[2:]]
-        overseas, uncapped = "os" in flags, "uncapped" in flags
+        wanted = f[1].lower()
+        hits = [p for p in a["sets"] if p["n"].lower() == wanted] \
+            or [p for p in a["sets"] if wanted in p["n"].lower()]
+        if a["sets"] and len(hits) != 1:
+            names = ", ".join(p["n"] for p in hits[:8])
+            return await m.reply(bad(E(f"Which one? {names}" if hits else
+                                       f"{f[1]} is not in the sets, or is already retained.")))
+        pick = hits[0] if hits else None
+        f[1] = pick["n"] if pick else f[1]
+        overseas = pick["os"] if pick else "os" in flags
+        uncapped = "uncapped" in flags or bool(pick and pick["set"] == "Uncapped")
         price = next((v for v in map(parse_money, flags) if v is not None), None)
         if a["mode"] == "mega":
             same = sum(p["how"] == "Retained" and p.get("uc", False) == uncapped for p in t["squad"])
@@ -605,9 +679,25 @@ async def admin(m, a, name, arg):
                 or overseas and sum(p["os"] for p in t["squad"]) >= OS_MAX:
             return await m.reply(bad("Squad, overseas or purse limit exceeded."))
         t["purse"] -= price
-        t["squad"].append({"n": f[1], "p": price, "os": overseas, "how": "Retained", "uc": uncapped})
+        t["squad"].append({"n": f[1], "p": price, "os": overseas, "how": "Retained", "uc": uncapped,
+                           "card": pick})
+        if pick:
+            a["sets"].remove(pick)
         save(chat)
         return await m.reply(ok(E(f"{f[1]} retained by {t['name']} for {money(price)}.")))
+    if name == "unretain" and setup:
+        f = [x.strip() for x in arg.split("|")]
+        t = teams.get(f[0].lower())
+        entry = t and len(f) > 1 and next(
+            (p for p in t["squad"] if p["n"].lower() == f[1].lower()), None)
+        if not entry:
+            return await m.reply(usage("/unretain Team | Full player name"))
+        t["squad"].remove(entry)
+        t["purse"] += entry["p"]
+        if entry.get("card"):
+            a["sets"].append(entry["card"])
+        save(chat)
+        return await m.reply(ok(E(f"{entry['n']} is back in the auction.")))
     if name == "clearsets" and setup:
         a["sets"] = []
         save(chat)
@@ -773,7 +863,7 @@ async def show(m, a, name):
     await m.reply(M(name.title(), "{b}", "📊", expand=True, b=E(body[:3500])))
 
 
-COMMANDS = ["auction", "auchelp", "addteam", "addvc", "retain", "addset", "setpurse", "settimer",
+COMMANDS = ["auction", "auchelp", "addteam", "addvc", "retain", "unretain", "addset", "setpurse", "settimer",
             "setgap", "startauction", "pauseauc", "resumeauc", "skiplot", "startunsold", "accelerated",
             "endauction", "sold", "pass", "addcap", "clearsets", "setimg", "delimg", "checkimages", "auctioneer", "undosale", "bid", "rtm", "teams", "purse", "sets", "unsold"]
 

@@ -24,7 +24,7 @@ from pytgcalls.types import ChatUpdate, MediaStream, StreamEnded, Update
 from common import *  # noqa: F401,F403  (bot, assistant, call, style helpers, db)
 from common import COOKIES_FILE, SUPPORT_URL, BOT_NAME  # noqa: F401
 from manage import register_all, stop_filter
-from auction import register_auction
+from auction import prefetch_photos, register_auction
 
 logging.basicConfig(format="%(asctime)s %(name)s %(levelname)s %(message)s", level=logging.INFO)
 
@@ -1894,6 +1894,7 @@ async def main():
     await start_client(assistant, "assistant")
     await call.start()
     start_schedules(bot)
+    photo_task = asyncio.create_task(prefetch_photos())  # noqa: F841 (keep a reference)
     print(f"✅ Started as @{bot.me.username}", flush=True)
     await idle()
 
