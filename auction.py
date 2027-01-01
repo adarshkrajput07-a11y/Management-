@@ -65,7 +65,9 @@ def ipl_players():
 
 # ═════════════ player pictures ═════════════
 API = "https://en.wikipedia.org/w/api.php"
-HEADERS = {"User-Agent": "ZyroAuctionBot/1.0 (Telegram cricket auction bot)"}
+# Wikimedia limits bots that give no contact, so put your Telegram link in OWNER_URL
+CONTACT = os.getenv("OWNER_URL") or os.getenv("SUPPORT_URL") or "no-contact"
+HEADERS = {"User-Agent": f"ZyroAuctionBot/1.0 ({CONTACT}) aiohttp"}
 
 
 def photo_key(name):
@@ -99,73 +101,127 @@ def local_photo(name):
     return None
 
 
-async def _get(s, url, **kw):
-    """GET with a short wait and retry when Wikipedia says 429 (too many requests)."""
+async def _get(s, url, tries=4, **kw):
+    """GET that waits as long as Wikipedia asks after a 429 (too many requests)."""
     global last_error
-    for attempt in range(3):
+    for attempt in range(tries):
         async with s.get(url, **kw) as r:
             if r.status == 200:
                 return await r.read()
             last_error = f"HTTP {r.status}"
             if r.status != 429:
                 return None
-        await asyncio.sleep(5 * (attempt + 1))
+            wait = r.headers.get("Retry-After", "")
+        if attempt + 1 < tries:
+            await asyncio.sleep(min(int(wait) if wait.isdigit() else 30 * (attempt + 1), 300))
     return None
 
 
-async def wiki_photo(name):
-    """Bytes of the player's Wikipedia lead photo, only if the page really is that cricketer."""
-    global last_error
-    params = {"action": "query", "format": "json", "generator": "search",
-              "gsrsearch": f"{name} cricketer", "gsrlimit": "3",
-              "prop": "pageimages|description", "piprop": "thumbnail",
-              "pithumbsize": "500", "pilimit": "3"}  # 500 is a standard Wikimedia size
+def _session():
+    return aiohttp.ClientSession(headers=HEADERS, timeout=aiohttp.ClientTimeout(total=15))
+
+
+def _is_player(name, page):
     words = photo_key(name).split()
+    title = page.get("title", "").lower().split(" (")[0]
+    return bool(title and page.get("thumbnail") and "cricket" in page.get("description", "").lower()
+                and words[-1] in title.split() and title[0] == words[0][0])
+
+
+PAGE_PARAMS = {"action": "query", "format": "json", "prop": "pageimages|description",
+               "piprop": "thumbnail", "pithumbsize": "500", "pilimit": "50"}
+
+
+async def batch_urls(s, names):
+    """Photo links for up to 50 players with ONE request (exact article titles)."""
+    raw = await _get(s, API, params={**PAGE_PARAMS, "titles": "|".join(names), "redirects": "1"})
+    if not raw:
+        return None  # rate limited or offline: try again later
+    query = json.loads(raw).get("query", {})
+    moved = {x["from"]: x["to"] for x in query.get("normalized", []) + query.get("redirects", [])}
+    pages = {p["title"]: p for p in query.get("pages", {}).values()}
+    out = {}
+    for name in names:
+        title = name
+        for _ in range(3):
+            title = moved.get(title, title)
+        if _is_player(name, pages.get(title, {})):
+            out[name] = pages[title]["thumbnail"]["source"]
+    return out
+
+
+async def search_url(s, name, tries=4):
+    """For names whose article title differs, e.g. "Name (cricketer)"."""
+    raw = await _get(s, API, tries, params={**PAGE_PARAMS, "generator": "search",
+                                            "gsrsearch": f"{name} cricketer", "gsrlimit": "3"})
+    pages = json.loads(raw).get("query", {}).get("pages", {}) if raw else {}
+    return next((p["thumbnail"]["source"] for p in sorted(pages.values(), key=lambda p: p.get("index", 9))
+                 if _is_player(name, p)), None)
+
+
+def keep_photo(name, data):
     try:
-        async with aiohttp.ClientSession(headers=HEADERS, timeout=aiohttp.ClientTimeout(total=10)) as s:
-            raw = await _get(s, API, params=params)
-            pages = json.loads(raw).get("query", {}).get("pages", {}) if raw else {}
-            for page in sorted(pages.values(), key=lambda p: p.get("index", 9)):
-                title = page["title"].lower().split(" (")[0]
-                url = page.get("thumbnail", {}).get("source")
-                if not url or "cricket" not in page.get("description", "").lower():
-                    continue
-                if words[-1] not in title.split() or title[0] != words[0][0]:
-                    continue
-                return await _get(s, url)
-    except Exception as e:
-        last_error = repr(e)[:150]
-        logging.warning("photo lookup failed for %s: %r", name, e)
-    return None
+        os.makedirs(CACHE, exist_ok=True)
+        with open(os.path.join(CACHE, f"{name}.jpg"), "wb") as f:
+            f.write(data)
+    except OSError:
+        logging.exception("could not save photo")
 
 
 async def get_photo(name):
-    """Photo bytes from disk, else download once and keep a copy."""
+    """Photo from disk, else ONE quick try (a live auction must not wait on Wikipedia)."""
+    global last_error
     data = local_photo(name)
     if data:
         return data
-    data = await wiki_photo(name)
+    try:
+        async with _session() as s:
+            url = await asyncio.wait_for(search_url(s, name, tries=1), 6)
+            data = url and await asyncio.wait_for(_get(s, url, 1), 6)
+    except Exception as e:
+        last_error = repr(e)[:150]
+        data = None
     if data:
-        try:
-            os.makedirs(CACHE, exist_ok=True)
-            with open(os.path.join(CACHE, f"{name}.jpg"), "wb") as f:
-                f.write(data)
-        except OSError:
-            logging.exception("could not save photo")
+        keep_photo(name, data)
     return data
 
 
+def missing_photos(names):
+    return [n for n in names if not saved_photo(n) and not local_photo(n)]
+
+
 async def prefetch_photos():
-    """Run at startup so pictures are ready before anyone plays."""
+    """Runs in the background from startup and keeps trying until the pictures are in."""
+    global last_error
     names = [p["n"] for p in ipl_players()]
-    found = 0
-    for n in names:
-        if saved_photo(n) or local_photo(n):
-            found += 1
-            continue
-        found += bool(await get_photo(n))
-        await asyncio.sleep(1)  # be gentle with Wikipedia
-    logging.info("player photos ready: %s/%s %s", found, len(names), last_error)
+    for _ in range(24):
+        todo = missing_photos(names)
+        if not todo:
+            break
+        last_error = ""
+        try:
+            async with _session() as s:
+                urls = {}
+                for i in range(0, len(todo), 50):
+                    found = await batch_urls(s, todo[i:i + 50])
+                    if found is None:
+                        break
+                    urls.update(found)
+                    await asyncio.sleep(3)
+                for name in todo:
+                    url = urls.get(name)
+                    if not url:
+                        url = await search_url(s, name)
+                        await asyncio.sleep(3)
+                    data = url and await _get(s, url)
+                    if data:
+                        keep_photo(name, data)
+                    await asyncio.sleep(3)  # slow on purpose, to stay under the limit
+        except Exception as e:
+            last_error = repr(e)[:150]
+            logging.warning("photo download pass failed: %r", e)
+        logging.info("player photos: %s still missing %s", len(missing_photos(names)), last_error)
+        await asyncio.sleep(600)
 
 
 def _font(size):
@@ -571,21 +627,19 @@ async def command(_, m):
 
 
 async def check_images(m):
+    """Only reports; the background download does the fetching, so this adds no requests."""
     a = load(m.chat.id)
-    if not a or not may_run(a, m.from_user) or a["phase"] in ("live", "paused"):
-        return await m.reply(bad("Auctioneer only, and not while an auction is running."))
+    if not a or not may_run(a, m.from_user):
+        return await m.reply(bad("Send /auction first. Only the auctioneer can check photos."))
     players = list(dict.fromkeys(p["n"] for p in a["sets"]))
-    await m.reply(M("Checking Photos", f"{len(players)} players. This can take a few minutes.", "🖼"))
-    missing = []
-    for n in players:
-        if not saved_photo(n) and not await get_photo(n):
-            missing.append(n)
-        await asyncio.sleep(0.3)
-    body = "\n".join(missing) or "Every player has a photo."
-    if missing and last_error:
-        body = f"Last download error: {last_error}\n\n{body}"
-    await m.reply(M("Players Without A Photo" if missing else "Photos Ready", "{b}", "🖼",
-                    expand=True, b=E(body[:3500])))
+    missing = missing_photos(players)
+    head = f"{len(players) - len(missing)}/{len(players)} photos ready."
+    if missing:
+        head += " The rest keep downloading in the background; check again later."
+        if last_error:
+            head += f"\nLast download error: {last_error}"
+    body = head + ("\n\n" + "\n".join(missing) if missing else "")
+    await m.reply(M("Player Photos", "{b}", "🖼", expand=True, b=E(body[:3500])))
 
 
 async def bid(m, a, arg):
