@@ -151,6 +151,22 @@ def get_track(query: str, requester: str):
     if info is None:
         raise last_err
 
+    # Download first: ffmpeg then plays a local file instead of a link the site may refuse.
+    # Live streams have no duration, so they are still played from the link.
+    source = info["url"]
+    if info.get("duration") and info["duration"] <= 1200:
+        os.makedirs("downloads", exist_ok=True)
+        for old in os.scandir("downloads"):  # keep the disk from filling up
+            if time.time() - old.stat().st_mtime > 6 * 3600:
+                os.remove(old.path)
+        dl = dict(opts, outtmpl="downloads/%(extractor_key)s-%(id)s.%(ext)s", updatetime=False)
+        with yt_dlp.YoutubeDL(dl) as ydl:
+            done = ydl.process_ie_result(info, download=True)
+            files = done.get("requested_downloads") or []
+            source = files[0]["filepath"] if files else ydl.prepare_filename(done)
+        size = os.path.getsize(source)
+        logging.warning("downloaded %s (%d bytes)", source, size)
+
     is_yt = str(info.get("extractor_key", "")).lower().startswith("youtube")
     if is_yt:
         thumbs = [f"https://i.ytimg.com/vi/{info['id']}/maxresdefault.jpg",
@@ -160,7 +176,7 @@ def get_track(query: str, requester: str):
     return {
         "id": info["id"],
         "title": info["title"],
-        "url": info["url"],
+        "url": source,
         "page": info.get("webpage_url"),
         "thumbs": [u for u in thumbs if u],
         "duration": info.get("duration"),
