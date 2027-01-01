@@ -17,13 +17,14 @@ import colorsys
 from pyrogram.enums import ChatAction
 from pyrogram.handlers import CallbackQueryHandler, MessageHandler
 from pyrogram.types import InputMediaPhoto
-from pyrogram.errors import AuthKeyDuplicated, FloodWait, UserAlreadyParticipant
+from pyrogram.errors import AuthKeyDuplicated, FloodWait, UserAlreadyParticipant, UserNotParticipant
 from pytgcalls import idle
-from pytgcalls.types import MediaStream, StreamEnded, Update
+from pytgcalls.types import ChatUpdate, MediaStream, StreamEnded, Update
 
 from common import *  # noqa: F401,F403  (bot, assistant, call, style helpers, db)
 from common import COOKIES_FILE, SUPPORT_URL, BOT_NAME  # noqa: F401
 from manage import register_all, stop_filter
+from auction import register_auction
 
 logging.basicConfig(format="%(asctime)s %(name)s %(levelname)s %(message)s", level=logging.INFO)
 
@@ -416,6 +417,20 @@ async def ensure_assistant(chat_id, username=None):
     except Exception as e:
         errs.append(f"assistant me: {e}")
 
+    # A cached chat does not mean the assistant is still a member: ask the group itself.
+    member = None  # None = unknown
+    try:
+        mem = await bot.get_chat_member(chat_id, me.id)
+        status = mem.status.name
+        if status == "BANNED":
+            await bot.unban_chat_member(chat_id, me.id)
+        member = status not in ("BANNED", "LEFT") and not (
+            status == "RESTRICTED" and getattr(mem, "is_member", True) is False)
+    except UserNotParticipant:
+        member = False
+    except Exception as e:
+        errs.append(f"membership: {e}")
+
     async def known():
         try:
             await assistant.get_chat(chat_id)
@@ -424,7 +439,7 @@ async def ensure_assistant(chat_id, username=None):
             errs.append(f"get_chat: {e}")
             return False
 
-    if await known():
+    if member is not False and await known():
         return True, ""
     # A fresh session doesn't know its chats yet: load them so an assistant that is
     # already a member can be resolved by id.
@@ -433,7 +448,7 @@ async def ensure_assistant(chat_id, username=None):
             pass
     except Exception as e:
         errs.append(f"dialogs: {e}")
-    if await known():
+    if member is not False and await known():
         return True, ""
     if username:
         try:
@@ -474,6 +489,13 @@ async def add_song(chat_id, target, by, msg):
         return await msg.edit(M("Couldn't Load That Song", "{e}", "❌", expand=True,
                                 e=f"<code>{html.escape(str(e)[:350])}</code>"))
     q = queues.setdefault(chat_id, [])
+    # Drop a dead queue (the song ended or the call closed without telling us).
+    if q and chat_id not in paused and q[0].get("duration"):
+        head = q[0]
+        left = (head["duration"] - head.get("offset", 0)) / head.get("rate", 1.0)
+        if time.time() - head.get("started", 0) - head.get("paused_total", 0) > left + 20:
+            stop_progress(chat_id)
+            q.clear()
     q.append(t)
     try:
         await msg.delete()
@@ -482,10 +504,16 @@ async def add_song(chat_id, target, by, msg):
     if len(q) == 1:
         try:
             await start_stream(chat_id)
+        except asyncio.CancelledError:
+            q.clear()  # timed out: don't leave this group stuck on "Added To Queue"
+            raise
         except Exception as e:
             q.clear()
-            return await bot.send_message(chat_id, M("Can't Join Voice Chat", "{e}", "❌",
-                                                     e=f"<code>{html.escape(str(e))}</code>"))
+            return await bot.send_message(chat_id, M(
+                "Can't Join Voice Chat",
+                "Start the group's voice chat, make the assistant admin with "
+                "Manage video chats, then send /play again.\n\n{e}", "❌",
+                e=f"<code>{html.escape(repr(e)[:300])}</code>"))
         await send_card(chat_id, t)
     else:
         await send_card(chat_id, t, f"Added To Queue (#{len(q) - 1})", "🎶")
@@ -739,6 +767,12 @@ async def buttons(_, cb):
 
 @call.on_update()
 async def on_update(_, update: Update):
+    if isinstance(update, ChatUpdate):
+        if update.status & ChatUpdate.Status.LEFT_CALL:  # kicked, left or voice chat closed
+            stop_progress(update.chat_id)
+            queues.pop(update.chat_id, None)
+            paused.discard(update.chat_id)
+        return
     if not isinstance(update, StreamEnded):
         return
     chat_id = update.chat_id
@@ -1834,6 +1868,7 @@ register_more(bot)
 register_files(bot)
 register_seek(bot)
 register_wordgame(bot)
+register_auction(bot)
 
 
 async def start_client(client, name):

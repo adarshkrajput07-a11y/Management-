@@ -481,15 +481,12 @@ async def promote_cb(c, q):
     except RPCError as e:
         return await q.message.edit_text(bad("Failed: {e}", e=esc(emsg(e))))
     clear_admin_cache(chat_id)
-    lines = [f"✅ {label}" for r, label in RIGHTS.items() if r in granted] or ["Basic admin only"]
     if p["title"]:
         try:
             await c.set_administrator_title(chat_id, p["uid"], p["title"])
-            lines.append(f"Title: {esc(p['title'])}")
-        except RPCError as e:
-            lines.append(f"Title failed: {esc(emsg(e))}")
-    await q.message.edit_text(M("Promoted", "User: {u}\n{r}", "👑", u=mention(p["uid"], p["name"]),
-                                r="\n".join(lines)))
+        except RPCError:
+            pass
+    await q.message.edit_text(M("Promoted", "{u} has been promoted.", "👑", u=mention(p["uid"], p["name"])))
 
 
 @admin_only("can_promote_members")
