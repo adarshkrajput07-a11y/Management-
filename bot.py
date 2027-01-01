@@ -148,6 +148,7 @@ def get_track(query: str, requester: str):
             break
         except Exception as e:
             info, last_err = None, e
+            logging.warning("could not load %s: %s", target, e)
     if info is None:
         raise last_err
 
