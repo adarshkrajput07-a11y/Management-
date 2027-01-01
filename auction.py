@@ -6,11 +6,14 @@ import json
 import logging
 import os
 import random
+import time
 import re
 
 import aiohttp
 from PIL import Image, ImageDraw, ImageFont
 from pyrogram import filters
+from pyrogram.errors import UserNotParticipant
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pyrogram.handlers import CallbackQueryHandler, MessageHandler
 
 from common import *  # noqa: F401,F403
@@ -289,11 +292,16 @@ async def gif_post(chat, kind, text, reply_to=None):
     """Send `text` on a random GIF of this kind; plain text if the GIF fails."""
     saved = db.get(chat, "gif", kind) or []
     source = random.choice(saved) if saved else _default_gifs.get(kind) or default_gif(kind)
+    video = isinstance(source, str) and source.startswith("video:")
+    if video:
+        source = source[6:]
     try:
         if reply_to:
-            msg = await reply_to.reply_animation(source, caption=text)
+            send = reply_to.reply_video if video else reply_to.reply_animation
+            msg = await send(source, caption=text)
         else:
-            msg = await bot.send_animation(chat, source, caption=text)
+            send = bot.send_video if video else bot.send_animation
+            msg = await send(chat, source, caption=text)
         if not saved and getattr(msg, "animation", None):
             _default_gifs[kind] = msg.animation.file_id  # upload only once
     except Exception:
@@ -312,6 +320,34 @@ async def send_logo(chat, team, text=None):
     except Exception:
         logging.exception("logo failed")
         return False
+
+
+# ═════════════ official playzone: join to play ═════════════
+PLAYZONE_LINK = "https://t.me/+C6gOBbtVi_82N2U1"
+_members = {}  # user id -> time the membership was last confirmed
+
+
+async def in_playzone(user):
+    group = db.get(0, "playzone", "chat")  # set once with /setplayzone
+    if not group or user.id in OWNERS or time.time() - _members.get(user.id, 0) < 600:
+        return True
+    try:
+        member = await bot.get_chat_member(group, user.id)
+        status = member.status.name
+        joined = status not in ("LEFT", "BANNED") and not (
+            status == "RESTRICTED" and getattr(member, "is_member", True) is False)
+    except UserNotParticipant:
+        joined = False
+    except Exception:
+        logging.exception("playzone check failed; is the bot an admin there?")
+        return True
+    if joined:
+        _members[user.id] = time.time()
+    return joined
+
+
+def join_kb():
+    return InlineKeyboardMarkup([[InlineKeyboardButton("Join Official Playzone", url=PLAYZONE_LINK)]])
 
 
 # ───────────── helpers ─────────────
@@ -612,7 +648,9 @@ def may_run(a, user):
 async def choose_mode(_, cb):
     chat, user, mode = cb.message.chat.id, cb.from_user, cb.data[4:]
     a = load(chat)
-    if not (user.id in OWNERS or await is_admin(bot, chat, user.id)):
+    if not await in_playzone(user):
+        await cb.answer("Join the official playzone first. Send /auction for the link.", show_alert=True)
+    elif not (user.id in OWNERS or await is_admin(bot, chat, user.id)):
         await cb.answer("Admins only.", show_alert=True)
     elif a and a["phase"] in ("live", "paused"):
         await cb.answer("An auction is running. Use /endauction first.", show_alert=True)
@@ -638,6 +676,13 @@ async def command(_, m):
     name = m.command[0].lower().split("@")[0]
     parts = (m.text or m.caption or "").split(maxsplit=1)
     arg = parts[1].strip() if len(parts) > 1 else ""
+    if name == "setplayzone":
+        if user.id not in OWNERS:
+            return await m.reply(bad("Only the bot owner can set the playzone."))
+        db.put(0, "playzone", "chat", chat)
+        return await m.reply(ok("This group is now the official playzone."))
+    if name in ("auction", "bid", "rtm") and not await in_playzone(user):
+        return await m.reply(bad("Join the official playzone to play the auction."), reply_markup=join_kb())
     if name == "checkimages":  # slow, so it runs outside the auction lock
         return await check_images(m)
     async with locks.setdefault(chat, asyncio.Lock()):
@@ -677,12 +722,20 @@ async def command(_, m):
         if name in ("addgif", "delgifs"):
             kind = arg.lower()
             reply = m.reply_to_message
-            gif = getattr(m, "animation", None) or (reply.animation if reply else None)
-            if kind not in GIF_TEXT or name == "addgif" and not gif:
-                return await m.reply(usage("Reply to a GIF with /addgif bid, sold or unsold"))
-            saved = (db.get(chat, "gif", kind) or []) + [gif.file_id] if name == "addgif" else []
+            source = None
+            for x in (m, reply):
+                if x and getattr(x, "animation", None):
+                    source = x.animation.file_id
+                elif x and getattr(x, "video", None):
+                    source = "video:" + x.video.file_id
+                if source:
+                    break
+            if kind not in GIF_TEXT or name == "addgif" and not source:
+                return await m.reply(usage("Send the GIF or video yourself (not from another bot), "
+                                           "then reply to it with /addgif bid, sold or unsold"))
+            saved = (db.get(chat, "gif", kind) or []) + [source] if name == "addgif" else []
             db.put(chat, "gif", kind, saved[-30:])
-            return await m.reply(ok(f"{len(saved[-30:])} {kind} GIFs saved."))
+            return await m.reply(ok(f"{len(saved[-30:])} {kind} clips saved."))
         if name == "setlogo":
             if user.id not in OWNERS:
                 return await m.reply(bad("Logos apply to every group, so only the bot owner can set them."))
@@ -1013,7 +1066,7 @@ async def show(m, a, name):
 COMMANDS = ["auction", "auchelp", "addteam", "addvc", "retain", "unretain", "addset", "setpurse", "settimer",
             "setgap", "startauction", "pauseauc", "resumeauc", "skiplot", "startunsold", "accelerated",
             "endauction", "sold", "pass", "addcap", "clearsets", "setimg", "delimg", "checkimages", "auctioneer", "undosale", "bid", "rtm", "teams", "team", "purse", "sets", "unsold",
-            "addgif", "delgifs", "setlogo"]
+            "addgif", "delgifs", "setlogo", "setplayzone"]
 
 
 def register_auction(app):
