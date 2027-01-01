@@ -878,49 +878,6 @@ def card_sticker(card, color=None):
     return _file(img, "card.webp", "WEBP")
 
 
-def _gif(frames, durations):
-    return _file(frames[0], "fun.gif", "GIF", save_all=True, append_images=frames[1:],
-                 duration=durations, loop=0)
-
-
-def dice_gif(result):
-    pips = {1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8]}
-    frames = []
-    for i, n in enumerate([random.randint(1, 6) for _ in range(9)] + [result]):
-        die = Image.new("RGBA", (220, 220))
-        d = ImageDraw.Draw(die)
-        d.rounded_rectangle((0, 0, 219, 219), 40, fill="white")
-        for p in pips[n]:
-            x, y = 50 + 60 * (p % 3), 50 + 60 * (p // 3)
-            d.ellipse((x - 22, y - 22, x + 22, y + 22), fill=(220, 50, 60))
-        die = die.rotate(0 if i == 9 else random.randint(-40, 40), expand=True, resample=Image.BICUBIC)
-        frame = Image.new("RGB", (360, 360), (20, 26, 40))
-        frame.paste(die, ((360 - die.width) // 2, (360 - die.height) // 2), die)
-        frames.append(frame)
-    return _gif(frames, [90] * 9 + [2500])
-
-
-def banner_gif(text, rgb=(255, 200, 40)):
-    """Confetti burst behind a short headline."""
-    bits = [(random.random() * 6.28, random.uniform(60, 300), random.choice(list(COLORS.values())[:4]))
-            for _ in range(70)]
-    frames = []
-    for i in range(14):
-        img = Image.new("RGB", (480, 300), (16, 20, 34))
-        d = ImageDraw.Draw(img)
-        r = (i + 1) / 14
-        for angle, dist, col in bits:
-            x = 240 + math.cos(angle) * dist * r
-            y = 150 + math.sin(angle) * dist * r + 60 * r * r
-            d.rectangle((x, y, x + 9, y + 9), fill=col)
-        size = int(36 + 24 * min(1, r * 2))
-        while d.textlength(text, font=font(size, True)) > 450:
-            size -= 2
-        d.text((240, 150), text, font=font(size, True), fill=rgb, anchor="mm", stroke_width=4, stroke_fill="black")
-        frames.append(img)
-    return _gif(frames, [70] * 13 + [1500])
-
-
 async def _later(msg, secs):
     await asyncio.sleep(secs)
     try:
@@ -929,16 +886,51 @@ async def _later(msg, secs):
         pass
 
 
-async def gif(bot, chat, fn, *args, secs=15):
-    """Send a GIF and remove it after `secs`. Never breaks the game if it fails."""
+SLOTS = (["uno_start", "ludo_start", "ttt_start", "uno_win", "ludo_win", "ttt_win", "ttt_draw",
+          "ludo_capture", "word_win"] + [f"dice{i}" for i in range(1, 7)])
+
+
+async def gif(bot, chat, slot, secs=15):
+    """Send the owner's file for this event, if one was added. Removed again after `secs`."""
+    item = db.get(0, "gif", slot)
+    if not item:
+        return
     try:
-        data = await asyncio.to_thread(fn, *args)
-        msg = await bot.send_animation(chat, data)
+        method, param = SENDERS[item["type"]]
+        msg = await getattr(bot, method)(chat, **{param: item["file_id"]})
         task = asyncio.create_task(_later(msg, secs))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
     except Exception as e:
-        print(f"[fun] gif: {e!r}")
+        print(f"[gif] {slot}: {e!r}")
+
+
+async def file_cmd(_, m):
+    if not m.from_user or m.from_user.id not in OWNERS:
+        return await m.reply(bad("Only the bot owner can manage files. Check OWNER_ID."))
+    command = m.command[0].lower()
+    if command == "files":
+        added = db.items(0, "gif")
+        lines = "\n".join(f"{'✅' if s in added else '▫️'} <code>{s}</code>" for s in SLOTS)
+        return await m.reply(M("Game Files", "{l}", "📁", l=lines))
+    slot = m.command[1].lower() if len(m.command) > 1 else ""
+    if slot not in SLOTS:
+        return await m.reply(M("Usage", "Reply to a GIF with /{c} name\n\nNames: {s}", "📌",
+                               c=command, s=", ".join(SLOTS)))
+    if command == "delfile":
+        removed = db.delete(0, "gif", slot)
+        return await m.reply(ok("Removed." if removed else "Nothing was added there."))
+    kind, file_id = media_of(m)
+    if not kind and m.reply_to_message:
+        kind, file_id = media_of(m.reply_to_message)
+    if kind not in ("animation", "sticker", "video", "photo"):
+        return await m.reply(bad("Reply to a GIF, sticker, video or photo."))
+    db.put(0, "gif", slot, {"type": kind, "file_id": file_id})
+    await m.reply(ok("Saved for {s}", s=slot))
+
+
+def register_files(app):
+    app.add_handler(MessageHandler(file_cmd, filters.command(["addfile", "delfile", "files"])))
 
 
 async def sticker(bot, chat, g, card, color=None):
@@ -1113,31 +1105,61 @@ async def end_game(c, m):
 def uno_public(g):
     u = g["u"]
     counts = "\n".join(f"{esc(g['names'][p])}: {len(u['hands'][p])} cards" for p in g["players"])
-    return M("UNO", "Top card: {c}\nColour: {col}\nTurn: {t}\n\n{n}\n\nPlay from the cards in my private chat.", "🃏",
+    return M("UNO", "Top card: {c}\nColour: {col}\nTurn: {t}\n\n{n}\n\nPlay your cards in my DM.", "🃏",
              c=f"{DOT[u['top'][0]]} {u['top'][1:]}", col=DOT[u["color"]],
              t=esc(g["names"][g["players"][u["turn"]]]), n=counts)
 
 
-async def uno_hand(c, chat, g, p):
+def uno_kb(c, chat):
+    return KB([[B("🃏 Play in my DM", url=f"https://t.me/{c.me.username}", style="success")],
+               [B("👀 My cards", f"g|uno|see|{chat}", style="primary"),
+                B("➕ Draw", f"g|uno|d|{chat}", style="danger")]])
+
+
+async def uno_hand(c, chat, g, p, fresh=False):
     u = g["u"]
     mine = g["players"][u["turn"]] == p
     btns = [B(f"{DOT[x[0]]} {x[1:]}", f"g|uno|p|{chat}|{i}", raw=True) for i, x in enumerate(u["hands"][p])]
-    rows = grid(btns, 3) + [[B("Draw a card", f"g|uno|d|{chat}", style="primary")]]
-    text = M("Your Turn" if mine else "Your Cards", "Top: {c}  Colour: {col}", "🃏",
+    rows = grid(btns, 3) + [[B("➕ Draw a card", f"g|uno|d|{chat}", style="primary")]]
+    text = M("Your Turn! Tap a card" if mine else "Your Cards", "Top: {c}  Colour: {col}", "🃏",
              c=f"{DOT[u['top'][0]]} {u['top'][1:]}", col=DOT[u["color"]])
-    if p in g["dm"]:
-        try:
-            await c.edit_message_text(p, g["dm"][p], text, reply_markup=KB(rows))
-        except Exception:
-            pass
-    else:
+    try:
+        old = g["dm"].get(p)
+        if old and not fresh:
+            await c.edit_message_text(p, old, text, reply_markup=KB(rows))
+            return
+        if old:  # a new message notifies the player; editing does not
+            await safe_delete_id(c, p, old)
         g["dm"][p] = (await c.send_message(p, text, reply_markup=KB(rows))).id
+    except Exception as e:
+        print(f"[uno] hand for {p}: {e!r}")
+
+
+async def safe_delete_id(c, chat, msg_id):
+    try:
+        await c.delete_messages(chat, msg_id)
+    except Exception:
+        pass
+
+
+async def uno_announce(c, chat, g):
+    """Tell the group whose turn it is and refresh every hand."""
+    current = g["players"][g["u"]["turn"]]
+    for p in g["players"]:
+        await uno_hand(c, chat, g, p, fresh=p == current)
+    if g.get("turn_msg"):
+        await safe_delete_id(c, chat, g["turn_msg"])
+    msg = await c.send_message(chat, M("Your Turn", "{u}, it's your turn!\nOpen my DM and tap a card to play.", "👉",
+                                       u=mention(current, g["names"][current])), reply_markup=uno_kb(c, chat))
+    g["turn_msg"] = msg.id
 
 
 async def uno_refresh(c, chat, g):
-    await c.edit_message_text(chat, g["msg"], uno_public(g))
-    for p in g["players"]:
-        await uno_hand(c, chat, g, p)
+    try:
+        await c.edit_message_text(chat, g["msg"], uno_public(g), reply_markup=uno_kb(c, chat))
+    except Exception as e:
+        print(f"[uno] table: {e!r}")
+    await uno_announce(c, chat, g)
 
 
 def ludo_view(g, note=""):
@@ -1168,15 +1190,14 @@ def ttt_winner(b):
 # ───────── callbacks ─────────
 async def start_game(c, cb, kind, g):
     chat = cb.message.chat.id
-    await gif(c, chat, banner_gif, f"{NAMES[kind]} START!", secs=10)
+    await gif(c, chat, f"{kind}_start", secs=10)
     if kind == "uno":
         g["dm"] = {}
         g["u"] = uno_new(g["players"])
         g["msg"] = cb.message.id
-        await cb.message.edit_text(uno_public(g))
+        await cb.message.edit_text(uno_public(g), reply_markup=uno_kb(c, chat))
         await sticker(c, chat, g, g["u"]["top"])
-        for p in g["players"]:
-            await uno_hand(c, chat, g, p)
+        await uno_announce(c, chat, g)
     elif kind == "ludo":
         g["seats"] = [0, 2] if len(g["players"]) == 2 else list(range(len(g["players"])))
         g.update(tokens={s: [-1] * 4 for s in g["seats"]}, turn=0, dice=None)
@@ -1193,7 +1214,7 @@ async def on_button(c, cb):
     parts = cb.data.split("|")
     kind, act, uid = parts[1], parts[2], cb.from_user.id
     # UNO hand buttons live in private chat and carry the group id
-    chat = int(parts[3]) if kind == "uno" and act in ("p", "d", "w") else cb.message.chat.id
+    chat = int(parts[3]) if kind == "uno" and act in ("p", "d", "w", "see") else cb.message.chat.id
     g = games.get((chat, kind))
     if not g:
         return await cb.answer("This game has ended.", show_alert=True)
@@ -1231,6 +1252,10 @@ async def on_button(c, cb):
             return await cb.answer()
         if not g["on"]:
             return await cb.answer("Not started yet.")
+        if kind == "uno" and act == "see":
+            hand = g["u"]["hands"].get(uid)
+            cards = ", ".join(f"{DOT[x[0]]}{x[1:]}" for x in hand or [])
+            return await cb.answer(cards[:200] if hand else "You're not in this game.", show_alert=True)
         turn = g["u"]["turn"] if kind == "uno" else g["turn"]
         if uid != g["players"][turn]:
             return await cb.answer("Not your turn.")
@@ -1260,10 +1285,12 @@ async def uno_action(c, cb, chat, g, act, parts):
         await sticker(c, chat, g, u["top"], u["color"])
         if won:
             games.pop((chat, "uno"))
+            if g.get("turn_msg"):
+                await safe_delete_id(c, chat, g["turn_msg"])
             win = M("UNO Winner", "{w} played their last card!", "🏆", w=esc(g["names"][p]))
             await c.edit_message_text(chat, g["msg"], win)
             await c.send_message(chat, win)
-            await gif(c, chat, banner_gif, "UNO WINNER!", secs=60)
+            await gif(c, chat, "uno_win", secs=60)
             return await cb.message.edit_text(M("You Won", "", "🏆"))
     await cb.answer()
     await uno_refresh(c, chat, g)
@@ -1275,7 +1302,7 @@ async def ludo_action(c, cb, chat, g, act, parts):
     note, token = "", None
     if act == "roll" and not g["dice"]:
         g["dice"] = random.randint(1, 6)
-        await gif(c, cb.message.chat.id, dice_gif, g["dice"], secs=6)
+        await gif(c, cb.message.chat.id, f"dice{g['dice']}", secs=6)
         can = ludo_movable(g["tokens"][seat], g["dice"])
         if not can:
             note = f"{name} rolled {g['dice']}. No move."
@@ -1294,12 +1321,12 @@ async def ludo_action(c, cb, chat, g, act, parts):
         hit = ludo_move(g, seat, token, dice)
         note = f"{name} rolled {dice}." + (" Captured a token!" if hit else "")
         if hit:
-            await gif(c, chat, banner_gif, "CAPTURED!", (255, 80, 80))
+            await gif(c, chat, "ludo_capture")
         if all(p == 56 for p in g["tokens"][seat]):
             games.pop((chat, "ludo"))
             await cb.message.edit_media(InputMediaPhoto(ludo_image(g), caption=M(
                 "Ludo Winner", "{w} wins!", "🏆", w=esc(name))))
-            await gif(c, chat, banner_gif, "LUDO WINNER!", secs=60)
+            await gif(c, chat, "ludo_win", secs=60)
             return await cb.answer("You won!")
         if dice != 6 and not hit:
             g["turn"] = (g["turn"] + 1) % len(g["players"])
@@ -1325,7 +1352,7 @@ async def ttt_action(c, cb, chat, g, i):
     await cb.answer()
     await cb.message.edit_text(text, reply_markup=kb)
     if note:
-        await gif(c, chat, banner_gif, "DRAW!" if note == "Draw!" else "WINNER!")
+        await gif(c, chat, "ttt_draw" if note == "Draw!" else "ttt_win")
 
 
 async def menu(c, m):
@@ -1415,7 +1442,7 @@ async def guess(c, m):
     db.put(m.chat.id, "diamonds", str(u.id), score)
     await finish(c, m.chat.id, r, M("We have a winner!", "{u} guessed {w} and won {p} 💎\nTotal: {t} 💎", "🏆",
                                     u=mention(u.id, u.first_name), w=r["word"], p=PRIZE, t=score["pts"]))
-    await gif(c, m.chat.id, banner_gif, f"+{PRIZE} DIAMONDS!")
+    await gif(c, m.chat.id, "word_win")
     m.stop_propagation()
 
 
@@ -1487,6 +1514,36 @@ _last = {}
 _NAME = re.compile(rf"\b{re.escape(BOT_NAME)}\b", re.I)
 
 
+# Free replies used when there is no API key. First matching pattern wins.
+FREE_REPLIES = [
+    (r"(are|r) (you|u) (a )?(bot|real|human)|real ho|bot ho|nee bot", ["I'm a bot, Zyro. Still good company though 😄"]),
+    (r"good ?night|gn|shubh ratri|iravu vanakkam", ["Good night! Sleep well 🌙", "GN! Sweet dreams ✨"]),
+    (r"good ?morning|gm|kaalai vanakkam|suprabhat", ["Good morning! Have a great day ☀️", "GM! Chai or coffee first? ☕"]),
+    (r"how (are|r) (you|u)|kaise ho|kaisi ho|kya haal|epdi iruk\w*|eppadi iruk\w*", ["I'm great! How about you? 😊", "All good here. Tum batao / nee sollu? 😄"]),
+    (r"what.*(doing|up)|wassup|sup|kya kar\w*|enna pan\w*", ["Just waiting for someone fun to chat with 😎", "Playing DJ and referee. You? 🎧"]),
+    (r"(your|ur) name|who (are|r) (you|u)|tum kaun|nee yaar", ["I'm Zyro, your group's friendly bot ✨"]),
+    (r"saaptiya|sapt\w*|khana kha\w*|had (your )?(food|lunch|dinner)", ["Bots run on electricity 😄 Did you eat?"]),
+    (r"bored|boring|bore", ["Let's fix that! Try /ludo, /uno or /new5 🎮"]),
+    (r"song|music|gaana|paatu", ["Send /play with a song name and I'll put it on 🎵"]),
+    (r"game|play|khel\w*|vilaiyad\w*", ["I'm in! Send /games to see them all 🎲"]),
+    (r"thank\w*|thx|ty|nandri|shukriya|dhanyavad", ["Anytime! 😊", "You're welcome ✨"]),
+    (r"sorry|sry", ["No worries at all 🙂"]),
+    (r"bye|see (you|ya)|tata|poren|chalta hu\w*", ["Bye! Come back soon 👋"]),
+    (r"sad|upset|feeling low|dukhi|kashtam", ["Sorry you're feeling that way. Want to talk to someone close, or listen to a song? 🌿"]),
+    (r"joke", ["Why did the computer get cold? It left its Windows open 😄", "What do you call a fish with no eyes? A fsh 🐟"]),
+    (r"h+i+|he+y+|hell?o+|namaste|vanakkam|yo", ["Hey! 👋 What's up?", "Hii! How's your day going? 😊", "Hello hello! ✨"]),
+]
+FREE_FALLBACK = ["Hmm, tell me more 🤔", "Accha! Then what? 👀", "I only know simple chat for now. Try /games or /play 😄"]
+
+
+def free_reply(text):
+    low = text.lower()
+    for pattern, answers in FREE_REPLIES:
+        if re.search(rf"\b(?:{pattern})\b", low):
+            return random.choice(answers)
+    return random.choice(FREE_FALLBACK)
+
+
 async def ask(key, text):
     h = _history.setdefault(key, deque(maxlen=8))
     messages = list(h) + [{"role": "user", "content": text[:1000]}]
@@ -1507,7 +1564,7 @@ async def ask(key, text):
 
 
 async def on_text(c, m):
-    if not API_KEY or not m.from_user or m.from_user.is_bot or m.text.startswith(("/", "#")):
+    if not m.from_user or m.from_user.is_bot or m.text.startswith(("/", "#")):
         return
     if m.chat.type.name != "PRIVATE":
         if not db.get(m.chat.id, "set", "chatbot", True):
@@ -1522,11 +1579,12 @@ async def on_text(c, m):
     _last[key] = time.time()
     try:
         await c.send_chat_action(m.chat.id, ChatAction.TYPING)
-        reply = await ask(key, m.text)
+        reply = await ask(key, m.text) if API_KEY else free_reply(m.text)
         if reply:
             await m.reply_text(esc(reply))
     except Exception as e:
         print(f"[chat] {e!r}")
+        await m.reply_text(f"I couldn't reply: <code>{esc(str(e)[:250])}</code>")
 
 
 @admin_only()
@@ -1773,6 +1831,7 @@ register_all(bot)
 register_chat(bot)
 register_games(bot)
 register_more(bot)
+register_files(bot)
 register_seek(bot)
 register_wordgame(bot)
 
