@@ -132,12 +132,51 @@ def who(m):
 
 
 # ───────────────────────── YouTube / audio ─────────────────────────
+_FILLER = {"song", "official", "video", "audio", "lyrics", "lyrical", "full", "music", "hd", "4k"}
+
+
+def _words(text):
+    """Lowercase words with doubled letters merged, so Alfaaz matches Alfaz."""
+    return [re.sub(r"(.)\1+", r"\1", w) for w in re.findall(r"\w+", str(text).lower()) if w not in _FILLER]
+
+
+def _match_score(query, entry, rank):
+    """Higher when the song's own name (the first part of the title) is what was asked for."""
+    want = set(_words(query))
+    title = entry.get("title") or ""
+    found = set(_words(title + " " + (entry.get("channel") or entry.get("uploader") or "")))
+    score = 3 * len(want & found) / max(len(want), 1)
+    parts = [w for w in map(_words, re.split(r"[|\-–:(\[•]", title)) if w]
+    score += max((len(want & set(w)) / len(w) * (1 if i == 0 else 0.5) for i, w in enumerate(parts)), default=0)
+    if (entry.get("duration") or 0) > 600:  # jukeboxes and mixes
+        score -= 1
+    return score - 0.05 * rank
+
+
+def best_youtube(query, opts):
+    """Link of the closest of the top 10 results, or None to use a plain search."""
+    try:
+        with yt_dlp.YoutubeDL(dict(opts, extract_flat=True)) as ydl:
+            found = ydl.extract_info(f"ytsearch10:{query}", download=False).get("entries") or []
+        found = [(e, i) for i, e in enumerate(found) if e and e.get("id")]
+        if found:
+            best = max(found, key=lambda x: _match_score(query, *x))[0]
+            return f"https://www.youtube.com/watch?v={best['id']}"
+    except Exception as e:  # noqa: BLE001
+        logging.warning("search ranking failed: %s", e)
+    return None
+
+
 def get_track(query: str, requester: str):
     opts = {"format": "bestaudio/best", "quiet": True, "noplaylist": True,
             "socket_timeout": 15, "retries": 2, "extractor_retries": 1}
     if COOKIES_FILE:
         opts["cookiefile"] = COOKIES_FILE
     targets = [query] if query.startswith("http") else [f"ytsearch:{query}", f"scsearch:{query}"]
+    if not query.startswith("http"):
+        best = best_youtube(query, opts)
+        if best:
+            targets.insert(0, best)
     info, last_err = None, None
     for target in targets:
         try:
@@ -533,7 +572,9 @@ async def add_song(chat_id, target, by, msg):
                 e=f"<code>{html.escape(repr(e)[:300])}</code>"))
         await send_card(chat_id, t)
     else:
-        await send_card(chat_id, t, f"Added To Queue (#{len(q) - 1})", "🎶")
+        # only a short note now; the card is sent when this song starts playing
+        await bot.send_message(chat_id, M(f"Added To Queue (#{len(q) - 1})", "{s}", "🎶",
+                                          s=f"<b>{html.escape(t['title'][:80])}</b>\nBy {by}"))
 
 
 @bot.on_message(filters.command(["play", "p", "fplay", "fp"]) & filters.group)
