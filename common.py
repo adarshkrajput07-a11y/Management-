@@ -3,11 +3,13 @@ import asyncio
 import html
 import inspect
 import json
+import logging
 import os
 import re
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from types import SimpleNamespace
@@ -42,7 +44,7 @@ except ImportError:
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
 BOT_TOKEN = os.environ["BOT_TOKEN"]
-SESSION_STRING = os.environ["SESSION_STRING"]
+SESSION_STRING = os.getenv("SESSION_STRING", "").strip()  # optional: music only
 
 # Optional: YouTube cookies (Netscape format) in a COOKIES variable
 COOKIES_FILE = None
@@ -53,56 +55,112 @@ if os.getenv("COOKIES"):
 
 bot = Client("bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN,
              in_memory=True, parse_mode=ParseMode.HTML)
-assistant = Client("assistant", api_id=API_ID, api_hash=API_HASH,
-                   session_string=SESSION_STRING, parse_mode=ParseMode.HTML)
-call = PyTgCalls(assistant)
+assistant = call = None  # music is off until SESSION_STRING is set
+if SESSION_STRING:
+    assistant = Client("assistant", api_id=API_ID, api_hash=API_HASH,
+                       session_string=SESSION_STRING, parse_mode=ParseMode.HTML)
+    call = PyTgCalls(assistant)
 
 # ───────────────────────── database ─────────────────────────
 
+MONGO_URI = os.getenv("MONGO_URI", "").strip()  # set this to keep data in MongoDB
+DB_PATH = os.getenv("DB_PATH", "matrix.db")
 _dblock = threading.RLock()
-_dbc = sqlite3.connect(os.getenv("DB_PATH", "matrix.db"), check_same_thread=False)
-_dbc.execute("PRAGMA journal_mode=WAL")
-_dbc.execute(
-    "CREATE TABLE IF NOT EXISTS kv("
-    "chat_id INTEGER, ns TEXT, key TEXT, value TEXT, PRIMARY KEY(chat_id, ns, key))"
-)
-_dbc.commit()
+_cache = {}  # (chat_id, ns) -> {key: JSON string}; every read comes from here
+
+
+def _sqlite_open():
+    con = sqlite3.connect(DB_PATH, check_same_thread=False)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("CREATE TABLE IF NOT EXISTS kv("
+                "chat_id INTEGER, ns TEXT, key TEXT, value TEXT, PRIMARY KEY(chat_id, ns, key))")
+    con.commit()
+    return con
+
+
+def _doc(chat, ns, key, value):
+    return {"_id": f"{chat}|{ns}|{key}", "chat": chat, "ns": ns, "key": key, "value": value}
+
+
+if MONGO_URI:
+    from pymongo import MongoClient
+    from pymongo.errors import ConnectionFailure
+
+    _col = MongoClient(MONGO_URI)[os.getenv("MONGO_DB", "zyro")]["kv"]
+    if _col.find_one() is None and os.path.exists(DB_PATH):  # first run: copy old SQLite data
+        old = _sqlite_open()
+        docs = [_doc(*row) for row in old.execute("SELECT chat_id, ns, key, value FROM kv")]
+        old.close()
+        if docs:
+            _col.insert_many(docs)
+            logging.warning("Copied %d rows from %s to MongoDB", len(docs), DB_PATH)
+    for d in _col.find():
+        _cache.setdefault((d["chat"], d["ns"]), {})[d["key"]] = d["value"]
+    _writer = ThreadPoolExecutor(max_workers=1)  # one thread keeps writes in order
+
+    def _run(method, *args):
+        while True:
+            try:
+                return getattr(_col, method)(*args)
+            except ConnectionFailure:
+                logging.warning("MongoDB unreachable, retrying")
+                time.sleep(5)
+            except Exception:
+                return logging.exception("MongoDB write failed")
+
+    def _save(chat, ns, key, value):
+        d = _doc(chat, ns, key, value)
+        _writer.submit(_run, "replace_one", {"_id": d["_id"]}, d, True)
+
+    def _remove(chat, ns, key):
+        _writer.submit(_run, "delete_one", {"_id": f"{chat}|{ns}|{key}"})
+else:
+    _dbc = _sqlite_open()
+    for c, n, k, v in _dbc.execute("SELECT chat_id, ns, key, value FROM kv"):
+        _cache.setdefault((c, n), {})[k] = v
+
+    def _save(chat, ns, key, value):
+        _dbc.execute("INSERT OR REPLACE INTO kv VALUES(?,?,?,?)", (chat, ns, key, value))
+        _dbc.commit()
+
+    def _remove(chat, ns, key):
+        _dbc.execute("DELETE FROM kv WHERE chat_id=? AND ns=? AND key=?", (chat, ns, key))
+        _dbc.commit()
 
 
 def _db_get(chat, ns, key, default=None):
     with _dblock:
-        r = _dbc.execute(
-            "SELECT value FROM kv WHERE chat_id=? AND ns=? AND key=?", (chat, ns, key)
-        ).fetchone()
-    return json.loads(r[0]) if r else default
+        v = _cache.get((chat, ns), {}).get(str(key))
+    return default if v is None else json.loads(v)
 
 
 def _db_put(chat, ns, key, value):
+    key, value = str(key), json.dumps(value)
     with _dblock:
-        _dbc.execute(
-            "INSERT OR REPLACE INTO kv VALUES(?,?,?,?)", (chat, ns, key, json.dumps(value))
-        )
-        _dbc.commit()
+        _cache.setdefault((chat, ns), {})[key] = value
+        _save(chat, ns, key, value)
 
 
 def _db_delete(chat, ns, key):
+    key = str(key)
     with _dblock:
-        cur = _dbc.execute("DELETE FROM kv WHERE chat_id=? AND ns=? AND key=?", (chat, ns, key))
-        _dbc.commit()
-        return cur.rowcount > 0
+        if _cache.get((chat, ns), {}).pop(key, None) is None:
+            return False
+        _remove(chat, ns, key)
+        return True
 
 
 def _db_items(chat, ns):
     with _dblock:
-        rows = _dbc.execute("SELECT key, value FROM kv WHERE chat_id=? AND ns=?", (chat, ns)).fetchall()
-    return {k: json.loads(v) for k, v in rows}
+        return {k: json.loads(v) for k, v in _cache.get((chat, ns), {}).items()}
 
 
 def _db_clear(chat, ns):
     with _dblock:
-        cur = _dbc.execute("DELETE FROM kv WHERE chat_id=? AND ns=?", (chat, ns))
-        _dbc.commit()
-        return cur.rowcount
+        keys = list(_cache.get((chat, ns), {}))
+        for k in keys:
+            _db_delete(chat, ns, k)
+    return len(keys)
 
 
 db = SimpleNamespace(get=_db_get, put=_db_put, delete=_db_delete, items=_db_items, clear=_db_clear)
@@ -551,7 +609,7 @@ async def _send(bot, chat_id, c, text, markup, common, pm):
     t = c.get("type")
     if not t:
         return await bot.send_message(chat_id, text or "…", parse_mode=pm, reply_markup=markup,
-                                      **NOPREVIEW, **common)
+                                      **({} if "t.me/" in text else NOPREVIEW), **common)
     meth, param = SENDERS[t]
     kw = {param: c["file_id"], **common}
     if t not in ("sticker", "video_note") and len(text) <= 1024:
