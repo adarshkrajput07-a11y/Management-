@@ -25,7 +25,7 @@ from pyrogram.enums import ChatMemberStatus, ChatType, MessageEntityType, ParseM
 from pyrogram.errors import BadRequest, RPCError
 from pyrogram.handlers import MessageHandler
 from pyrogram.types import (ChatPermissions, ChatPrivileges, InlineKeyboardButton,
-                            InlineKeyboardMarkup)
+                            InlineKeyboardMarkup, Message)
 try:  # only exists in newer pyrofork builds; older ones use reply_to_message_id instead
     from pyrogram.types import ReplyParameters
 except ImportError:
@@ -164,6 +164,32 @@ def _db_clear(chat, ns):
 
 
 db = SimpleNamespace(get=_db_get, put=_db_put, delete=_db_delete, items=_db_items, clear=_db_clear)
+
+# ───────────────────────── command pictures (/addfile) ─────────────────────────
+_reply_text = Message.reply_text
+
+
+async def _reply_with_pic(self, text, *args, **kw):
+    """The first reply to a command carries the picture saved with /addfile <command>."""
+    command = getattr(self, "command", None)
+    item = db.get(0, "cmdpic", command[0].lower().split("@")[0]) if command else None
+    if not item or args or str(text).startswith("❌") or getattr(self, "_pic_sent", False):
+        return await _reply_text(self, text, *args, **kw)
+    self._pic_sent = True
+    send = getattr(self, "reply_" + item["type"])
+    keep = {k: v for k, v in kw.items() if k in ("reply_markup", "quote", "parse_mode")}
+    plain = html.unescape(re.sub(r"<[^>]+>", "", str(text)))
+    try:
+        if len(plain.encode("utf-16-le")) // 2 <= 1024:  # Telegram's caption limit
+            return await send(item["file_id"], caption=text, **keep)
+        await send(item["file_id"])
+    except Exception:
+        logging.exception("command picture failed")
+    return await _reply_text(self, text, **kw)
+
+
+Message.reply_text = Message.reply = _reply_with_pic
+
 
 # ───────────────────────── style ─────────────────────────
 

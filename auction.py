@@ -417,7 +417,7 @@ def clock(a):
 LOT_GAP = 5   # seconds between one player and the next
 SET_WAIT = 60  # seconds between pinning a set and its first player
 # (seconds left, call), announced after the last bid
-COUNTDOWN = [(10, "10 SECONDS LEFT!"), (3, "GOING ONCE!"), (2, "GOING TWICE!"), (1, "GOING THRICE!")]
+COUNTDOWN = [(10, "⚡ 10 SECONDS LEFT! ⚡"), (3, "☝️ GOING ONCE!"), (2, "✌️ GOING TWICE!"), (1, "🔥 GOING THRICE!")]
 CAPPED_SLABS = [1800, 1400, 1100, 1800, 1400]
 UNCAPPED_PRICE = 400
 
@@ -473,19 +473,19 @@ async def next_lot(chat):
         a.update(phase="done", lot=None)
         disarm(chat)
         save(chat)
-        return await say(chat, "All Sets Completed",
+        return await say(chat, "🎊 All Sets Completed 🎊",
                          f"Unsold players: {len(a['unsold'])}\n/accelerated (all) or /accelerated Name, Name\n"
                          "Or /endauction to finish.", "🏁")
     lot = a["queue"][0]
     if lot["set"] != a.get("set"):
         a.update(set=lot["set"], lot=None, stage="gap")
         save(chat)
-        names = [f"{i}. {E(p['n'])} — {money(p['base'])}{' ✈️' if p['os'] else ''}"
+        names = [f"{i}. {E(p['n'])} — {money(p['base'])}{' ✈️' if p['os'] else ' 🇮🇳'}"
                  for i, p in enumerate((p for p in a["queue"] if p["set"] == lot["set"]), 1)]
         pin = None
         for i in range(0, len(names), 50):
-            tail = f"\n\nBidding starts in {a['gap']}s." if i + 50 >= len(names) else ""
-            msg = await say(chat, f"Set: {E(lot['set'])}", "\n".join(names[i:i + 50]) + tail, "📋")
+            tail = f"\n\n⏰ Bidding starts in {a['gap']}s." if i + 50 >= len(names) else ""
+            msg = await say(chat, f"✨ Set: {E(lot['set'])}", "\n".join(names[i:i + 50]) + tail, "📋")
             pin = pin or msg
         try:
             if a.get("pin"):
@@ -505,14 +505,15 @@ async def next_lot(chat):
 
 def lot_text(a):
     lot = a["lot"]
-    prev = f"\nPrevious team: {E(lot['prev'])}" if lot.get("prev") else ""
+    prev = f"\n🔙 Previous team: {E(lot['prev'])}" if lot.get("prev") else ""
     lead = E(a["teams"][a["leader"]]["name"]) if a["leader"] else "No bids yet"
     low = a["bid"] + step(a["bid"]) if a["bid"] else lot["base"]
-    body = (f"👤 <b>{E(lot['n'])}</b>{' ✈️ Overseas' if lot['os'] else ''}\n📦 {E(lot['set'])}{prev}\n"
-            f"💎 Base price: <b>{money(lot['base'])}</b>\n"
-            f"💰 Current bid: <b>{money(a['bid']) if a['bid'] else '—'}</b>\n👑 Leading: <b>{lead}</b>\n\n"
-            f"/bid to bid · next {money(low)}\n⏱ Sold {clock(a)}s after the last bid\n🎙 Auctioneer: {HOST}")
-    return M(f"Now On The Block · Lot {a.get('lot_no', 1)}", "{b}", "🔨", b=body)
+    body = (f"🌟 <b>{E(lot['n'])}</b>{' ✈️ <i>Overseas</i>' if lot['os'] else ' 🇮🇳'}\n🗂 {E(lot['set'])}{prev}\n"
+            f"━━━━━━━━━━━━\n"
+            f"🏷 Base price: <b>{money(lot['base'])}</b>\n"
+            f"💸 Current bid: <b>{money(a['bid']) if a['bid'] else '—'}</b>\n👑 Highest bidder: <b>{lead}</b>\n━━━━━━━━━━━━\n"
+            f"🙋 /bid to bid · ⬆️ next {money(low)}\n⏳ Sold {clock(a)}s after the last bid\n🎙 Auctioneer: {HOST}")
+    return M(f"🔥 Now On The Block · Lot {a.get('lot_no', 1)}", "{b}", "🏏", b=body)
 
 
 async def post_lot(chat):
@@ -547,9 +548,9 @@ async def sold(chat, key, how="Bought"):
               if a["mode"] == "mini" and lot["os"] and price > 1800 else "")
     a.update(lot=None, last={"team": key, "lot": lot})
     save(chat)
-    body = (f"<b>{E(lot['n'])}</b> → <b>{E(t['name'])}</b> for <b>{money(price)}</b>"
-            f"{' (RTM)' if how == 'RTM' else ''}\nPurse left: {money(t['purse'])}{capped}\nAuctioneer: {HOST}")
-    await gif_post(chat, "sold", M("SOLD!", "{b}", "✅", b=body))
+    body = (f"🎉 <b>{E(lot['n'])}</b>\n🏟 Goes to <b>{E(t['name'])}</b>\n💰 For <b>{money(price)}</b>"
+            f"{' (RTM)' if how == 'RTM' else ''}\n👛 Purse left: {money(t['purse'])}{capped}\n🎙 Auctioneer: {HOST}")
+    await gif_post(chat, "sold", M("🔨 SOLD! SOLD! SOLD!", "{b}", "🥳", b=body))
     await send_logo(chat, t["name"])
     await advance(chat)
 
@@ -567,7 +568,7 @@ async def expire(chat):
             a["unsold"].append(lot)
             a["lot"] = None
             save(chat)
-            await gif_post(chat, "unsold", M("Unsold", "{b}", "❌", b=f"<b>{E(lot['n'])}</b> went unsold."))
+            await gif_post(chat, "unsold", M("💔 Unsold", "{b}", "🚫", b=f"😔 <b>{E(lot['n'])}</b> went unsold."))
             return await advance(chat)
         todo, i = calls(a), a.get("call", 0)
         if i < len(todo):
@@ -586,7 +587,7 @@ async def expire(chat):
                 and not cant_buy(t, a["bid"], lot["os"]):
             a["stage"] = "rtm"
             save(chat)
-            await say(chat, "Right To Match", f"<b>{E(t['name'])}</b>, send /rtm to match "
+            await say(chat, "🛡 Right To Match", f"<b>{E(t['name'])}</b>, send /rtm to match "
                       f"{money(a['bid'])} for {E(lot['n'])}.", "🃏")
             return arm(chat, a["timer"])
         return await sold(chat, a["leader"])
@@ -600,13 +601,13 @@ async def ask_match(chat):
     a["stage"] = "match"
     save(chat)
     t = a["teams"][a["lot"]["prev"].lower()]
-    await say(chat, "Final Match", f"<b>{E(t['name'])}</b>, send /rtm to pay {money(a['bid'])}"
+    await say(chat, "⚔️ Final Match", f"<b>{E(t['name'])}</b>, send /rtm to pay {money(a['bid'])}"
               f".", "🃏")
     arm(chat, a["timer"])
 
 
 # ───────────── commands ─────────────
-HELP = """<b>Auctioneer</b>
+HELP = """🎙 <b>Auctioneer</b>
 /auction – choose Mini or Mega
 /addcap @captain Team Name
 /addvc Team Name @username
@@ -624,21 +625,21 @@ Sets are built in. Optional: /clearsets, /addset
 /checkimages
 /accelerated [names] · /endauction
 
-<b>Teams</b>
+🏏 <b>Teams</b>
 /bid (next price) or /bid 2.5 (crore), /bid 75l
 /rtm – Mega only
 
-<b>Everyone</b>
+👥 <b>Everyone</b>
 /team [name] · /teams · /purse · /sets · /unsold
 
-<b>GIFs and logos</b> (reply to the file)
+🎬 <b>GIFs and logos</b> (reply to the file)
 /addgif bid|sold|unsold · /delgifs bid
 /setlogo CSK"""
 
 
 def menu_kb():
-    return KB([[B("IPL Mini Auction", "auc:mini", style="primary"),
-                B("IPL Mega Auction", "auc:mega", style="success")]])
+    return KB([[B("⚡ IPL Mini Auction", "auc:mini", style="primary"),
+                B("👑 IPL Mega Auction", "auc:mega", style="success")]])
 
 
 def may_run(a, user):
@@ -663,9 +664,9 @@ async def choose_mode(_, cb):
         await cb.answer()
         rule = "No RTM, unlimited retentions." if mode == "mini" else \
             f"Max {MAX_RETAIN} retentions + RTM cards combined."
-        await say(chat, f"IPL {mode.title()} Auction Created",
-                  f"Auctioneer: {mention(user.id, user.first_name)}\nPurse: {money(PURSE[mode])}\n{rule}\n"
-                  f"{len(state[chat]['sets'])} players are ready in sets.\nNext: /addteam for each friend, then /startauction", "🏆")
+        await say(chat, f"🎪 IPL {mode.title()} Auction Created",
+                  f"🎙 Auctioneer: {mention(user.id, user.first_name)}\n👛 Purse: {money(PURSE[mode])}\n📜 {rule}\n"
+                  f"{len(state[chat]['sets'])} players are ready in sets.\n👉 Next: /addteam for each friend, then /startauction", "🏆")
     cb.stop_propagation()
 
 
@@ -690,8 +691,8 @@ async def command(_, m):
         if name == "auchelp":
             return await m.reply(M("Auction Help", HELP, "📖"))
         if name == "auction":
-            return await m.reply(M("IPL Auction", "Choose the auction type. This replaces any old setup.",
-                                   "🏏"), reply_markup=menu_kb())
+            return await m.reply(M("IPL Auction", "🔥 Choose your auction type.\nThis replaces any old setup.",
+                                   "🏆"), reply_markup=menu_kb())
         if not a:
             return await m.reply(bad("No auction here. Start with /auction."))
         if name in ("teams", "purse", "sets", "unsold"):
@@ -764,8 +765,8 @@ async def show_team(m, a, arg):
         return await m.reply(usage("/team (your squad) or /team CSK"))
     body = "\n".join(squad_lines(t)) or "No players yet"
     text = M(t["name"] if "<" not in t["name"] else "Team", "{b}", "🏏", b=E(
-        f"{body}\n\nPurse left: {money(t['purse'])}\nPlayers {len(t['squad'])}/{SQUAD_MAX} · "
-        f"Overseas {sum(p['os'] for p in t['squad'])}/{OS_MAX}"))
+        f"{body}\n\n👛 Purse left: {money(t['purse'])}\n👥 Players {len(t['squad'])}/{SQUAD_MAX} · "
+        f"✈️ Overseas {sum(p['os'] for p in t['squad'])}/{OS_MAX}"))
     if len(text) <= 1000 and await send_logo(m.chat.id, t["name"], text):
         return
     await send_logo(m.chat.id, t["name"])
@@ -810,8 +811,8 @@ async def bid(m, a, arg):
         return await m.reply(bad(why))
     a.update(bid=price, leader=key)
     save(chat)
-    await gif_post(chat, "bid", M("New Bid", "{b}", "💰", b=f"<b>{E(a['teams'][key]['name'])}</b>: "
-                                  f"<b>{money(price)}</b> for {E(lot['n'])}"), reply_to=m)
+    await gif_post(chat, "bid", M("🚀 New Bid!", "{b}", "💰", b=f"🙋 <b>{E(a['teams'][key]['name'])}</b>\n"
+                                  f"💸 <b>{money(price)}</b> for 🌟 {E(lot['n'])}"), reply_to=m)
     if raising:
         await refresh_lot(chat)
         return await ask_match(chat)
@@ -1037,7 +1038,7 @@ async def report(chat, a):
     buys = sorted(((p["p"], p["n"], t["name"]) for t in a["teams"].values()
                    for p in t["squad"] if p["how"] != "Retained"), reverse=True)[:5]
     if buys:
-        await say(chat, "Top Buys", E("\n".join(f"{n} → {tn}: {money(v)}" for v, n, tn in buys)), "💎")
+        await say(chat, "🌟 Top 5 Buys", E("\n".join(f"💸 {n} → {tn}: {money(v)}" for v, n, tn in buys)), "💎")
     f = io.BytesIO("\n".join(out).encode())
     f.name = "auction_result.txt"
     await bot.send_document(chat, f)
@@ -1060,7 +1061,7 @@ async def show(m, a, name):
         mine = team_of(a, m.from_user)
         if name == "purse" and mine:
             body += "\n\nYour squad:\n" + ("\n".join(squad_lines(a["teams"][mine])) or "Empty")
-    await m.reply(M(name.title(), "{b}", "📊", expand=True, b=E(body[:3500])))
+    await m.reply(M(name.title(), "{b}", {"teams": "🏟", "purse": "👛", "sets": "🗂", "unsold": "💔"}[name], expand=True, b=E(body[:3500])))
 
 
 COMMANDS = ["auction", "auchelp", "addteam", "addvc", "retain", "unretain", "addset", "setpurse", "settimer",

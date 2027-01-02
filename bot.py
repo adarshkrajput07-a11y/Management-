@@ -15,7 +15,7 @@ import yt_dlp
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 import colorsys
 from pyrogram.enums import ChatAction
-from pyrogram.handlers import CallbackQueryHandler, MessageHandler
+from pyrogram.handlers import CallbackQueryHandler, ChatJoinRequestHandler, MessageHandler
 from pyrogram.types import InputMediaPhoto
 from pyrogram.errors import AuthKeyDuplicated, FloodWait, UserAlreadyParticipant, UserNotParticipant
 from pytgcalls import idle
@@ -959,28 +959,57 @@ async def gif(bot, chat, slot, secs=15):
 async def file_cmd(_, m):
     if not m.from_user or m.from_user.id not in OWNERS:
         return await m.reply(bad("Only the bot owner can manage files. Check OWNER_ID."))
-    command = m.command[0].lower()
+    command = m.command[0].lower().split("@")[0]
     if command == "files":
         added = db.items(0, "gif")
         lines = "\n".join(f"{'✅' if s in added else '▫️'} <code>{s}</code>" for s in SLOTS)
-        return await m.reply(M("Game Files", "{l}", "📁", l=lines))
-    slot = m.command[1].lower() if len(m.command) > 1 else ""
-    if slot not in SLOTS:
-        return await m.reply(M("Usage", "Reply to a GIF with /{c} name\n\nNames: {s}", "📌",
+        pics = ", ".join(f"/{n}" for n in sorted(db.items(0, "cmdpic"))) or "none"
+        return await m.reply(M("Game Files", "{l}\n\nCommand pictures: {p}", "📁", l=lines, p=pics))
+    slot = m.command[1].lower().lstrip("/") if len(m.command) > 1 else ""
+    if not re.fullmatch(r"[a-z0-9_]+", slot):
+        return await m.reply(M("Usage", "Reply to a photo with /{c} name\n\nUse a command name "
+                               "(auction, uno, ludo) or an event: {s}", "📌",
                                c=command, s=", ".join(SLOTS)))
+    ns = "gif" if slot in SLOTS else "cmdpic"
     if command == "delfile":
-        removed = db.delete(0, "gif", slot)
+        removed = db.delete(0, ns, slot)
         return await m.reply(ok("Removed." if removed else "Nothing was added there."))
     kind, file_id = media_of(m)
     if not kind and m.reply_to_message:
         kind, file_id = media_of(m.reply_to_message)
-    if kind not in ("animation", "sticker", "video", "photo"):
-        return await m.reply(bad("Reply to a GIF, sticker, video or photo."))
-    db.put(0, "gif", slot, {"type": kind, "file_id": file_id})
+    allowed = ("animation", "video", "photo") + (("sticker",) if ns == "gif" else ())
+    if kind not in allowed:
+        return await m.reply(bad("Reply to a photo, GIF or video."))
+    db.put(0, ns, slot, {"type": kind, "file_id": file_id})
     await m.reply(ok("Saved for {s}", s=slot))
 
 
+# ───────── auto-approve join requests ─────────
+@admin_only("can_invite_users")
+async def autoapprove_cmd(_, m):
+    on = parse_bool(m.command[1]) if len(m.command) > 1 else None
+    if on is None:
+        state = "on" if db.get(m.chat.id, "set", "autoapprove", False) else "off"
+        return await m.reply(note(f"Auto-approve is {state}. Use /autoapprove on or off."))
+    db.put(m.chat.id, "set", "autoapprove", on)
+    await m.reply(ok(f"Auto-approve turned {'on' if on else 'off'}."))
+
+
+async def join_request(c, req):
+    chat = req.chat.id
+    if not db.get(chat, "set", "autoapprove", False):
+        return
+    if db.get(chat, "set", "raid_until", 0) > time.time():  # leave requests pending during a raid
+        return
+    try:
+        await c.approve_chat_join_request(chat, req.from_user.id)
+    except Exception as e:  # noqa: BLE001
+        print(f"[autoapprove] {e!r}")
+
+
 def register_files(app):
+    app.add_handler(MessageHandler(autoapprove_cmd, filters.command("autoapprove")))
+    app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(MessageHandler(file_cmd, filters.command(["addfile", "delfile", "files"])))
 
 
