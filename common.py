@@ -94,8 +94,14 @@ if MONGO_URI:
         if docs:
             _col.insert_many(docs)
             logging.warning("Copied %d rows from %s to MongoDB", len(docs), DB_PATH)
+    skipped = 0
     for d in _col.find():
+        if not {"chat", "ns", "key", "value"} <= d.keys():  # record in another format
+            skipped += 1
+            continue
         _cache.setdefault((d["chat"], d["ns"]), {})[d["key"]] = d["value"]
+    if skipped:
+        logging.warning("Skipped %d incomplete MongoDB records", skipped)
     _writer = ThreadPoolExecutor(max_workers=1)  # one thread keeps writes in order
 
     def _run(method, *args):
