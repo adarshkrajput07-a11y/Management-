@@ -140,6 +140,10 @@ def _words(text):
     return [re.sub(r"(.)\1+", r"\1", w) for w in re.findall(r"\w+", str(text).lower()) if w not in _FILLER]
 
 
+_CHANGED = ("remix remixed lofi slowed reverb sped nightcore cover mashup karaoke instrumental reprise "
+            "unplugged live dj bass boosted 8d status ringtone jukebox parody female male version flip")
+
+
 def _match_score(query, entry, rank):
     """Higher when the song's own name (the first part of the title) is what was asked for."""
     want = set(_words(query))
@@ -150,6 +154,16 @@ def _match_score(query, entry, rank):
     score += max((len(want & set(w)) / len(w) * (1 if i == 0 else 0.5) for i, w in enumerate(parts)), default=0)
     if (entry.get("duration") or 0) > 600:  # jukeboxes and mixes
         score -= 1
+    # prefer the original upload over edited versions, unless the person asked for one
+    changed = set(_words(_CHANGED))
+    if not want & changed:
+        score -= 2 * len(set(_words(title)) & changed)
+    else:  # an edited version was asked for by name
+        score += 2 * len(set(_words(title)) & want & changed)
+    channel = str(entry.get("channel") or entry.get("uploader") or "")
+    if channel.endswith("- Topic") or "official" in (title + " " + channel).lower():
+        score += 0.6
+    score += 0.15 * len(str(int(entry.get("view_count") or 0)))  # originals usually have far more views
     return score - 0.05 * rank
 
 
